@@ -1,0 +1,274 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../src/CmsMarkdown.php';
+require_once __DIR__ . '/../src/CmsStore.php';
+require_once __DIR__ . '/../src/CmsSync.php';
+require_once __DIR__ . '/../src/CmsPublish.php';
+
+$failures = 0;
+
+function check(bool $ok, string $message): void
+{
+    global $failures;
+    if ($ok) {
+        echo "ok  {$message}\n";
+        return;
+    }
+    $failures++;
+    echo "FAIL {$message}\n";
+}
+
+function checkSame(mixed $actual, mixed $expected, string $message): void
+{
+    check($actual === $expected, $message . ' (got ' . var_export($actual, true) . ')');
+}
+
+$markdown = new CmsMarkdown();
+$sync = new CmsSync();
+$publish = new CmsPublish();
+unset($markdown, $sync, $publish);
+
+$fixture = <<<'MD'
+# Title
+
+Hello **world** with *emphasis*, __strong__, and _note_.
+
+See [the docs](https://example.com/docs).
+
+Use `code *stars*` in a sentence.
+
+> A quoted line
+
+- one
+- two
+
+1. first
+2. second
+
+```js
+let x = 1;
+```
+
+---
+
+3 < 4
+MD;
+
+$html = CmsMarkdown::toHtml($fixture);
+check(str_contains($html, '<h1>Title</h1>'), 'atx heading');
+check(str_contains($html, '<strong>world</strong>'), 'strong asterisks');
+check(str_contains($html, '<em>emphasis</em>'), 'emphasis asterisks');
+check(str_contains($html, '<strong>strong</strong>'), 'strong underscores');
+check(str_contains($html, '<em>note</em>'), 'emphasis underscores');
+check(str_contains($html, '<a href="https://example.com/docs">the docs</a>'), 'link');
+check(str_contains($html, '<code>code *stars*</code>'), 'inline code keeps stars');
+check(str_contains($html, '<blockquote><p>A quoted line</p></blockquote>'), 'blockquote');
+check(str_contains($html, '<ul><li>one</li><li>two</li></ul>'), 'unordered list');
+check(str_contains($html, '<ol><li>first</li><li>second</li></ol>'), 'ordered list');
+check(str_contains($html, '<pre><code class="language-js">let x = 1;</code></pre>'), 'fenced code');
+check(str_contains($html, '<hr>'), 'horizontal rule');
+check(str_contains($html, '<p>3 &lt; 4</p>'), 'escaped paragraph');
+checkSame(CmsMarkdown::toHtml("Line one\nline two"), '<p>Line one line two</p>', 'wrapped paragraph');
+
+checkSame(CmsStore::slugify('', 'Hello World'), 'hello-world', 'slug from title');
+checkSame(CmsStore::slugify('  Foo_Bar  ', 'ignored'), 'foo-bar', 'slug normalized');
+checkSame(CmsStore::slugify('', '!!!'), 'post', 'empty slug fallback');
+checkSame(CmsStore::stringList('a, b, a'), ['a', 'b'], 'comma list unique');
+
+$mapped = CmsSync::mapPayload([
+    'data' => [
+        'items' => [
+            ['id' => 7, 'title' => 'Alpha', 'content' => ['html' => '<p>Hi</p>']],
+            ['id' => 8, 'title' => 'Beta'],
+        ],
+    ],
+], [
+    'list_path' => 'data.items',
+    'id_path' => 'id',
+    'mapping' => ['title' => 'title', 'body' => 'content.html'],
+]);
+check(!empty($mapped['ok']), 'list_path mapping ok');
+checkSame($mapped['items'][0]['external_id'], '7', 'mapped external id');
+checkSame($mapped['items'][0]['data'], ['title' => 'Alpha', 'body' => '<p>Hi</p>'], 'mapped fields');
+checkSame($mapped['items'][1]['data']['body'], null, 'missing dotted path');
+
+$whole = CmsSync::mapPayload([
+    ['id' => 'x', 'title' => 'Kept'],
+], ['mapping' => []]);
+checkSame($whole['items'][0]['data'], ['id' => 'x', 'title' => 'Kept'], 'empty mapping stores the item');
+
+$single = CmsSync::mapPayload(['id' => 'only', 'title' => 'Solo'], [
+    'list_path' => '',
+    'id_path' => 'id',
+    'mapping' => [],
+]);
+checkSame(count($single['items']), 1, 'single object becomes one item');
+checkSame($single['items'][0]['external_id'], 'only', 'single object id');
+checkSame($single['items'][0]['data']['title'], 'Solo', 'single object fields');
+
+$nested = CmsSync::mapPayload(['data' => ['item' => ['meta' => ['id' => 'z'], 'title' => 'Zed']]], [
+    'list_path' => 'data.item',
+    'id_path' => 'meta.id',
+    'mapping' => ['title' => 'title'],
+]);
+checkSame($nested['items'][0]['external_id'], 'z', 'dotted id path');
+
+$indexed = CmsSync::mapPayload([['title' => 'No id']], ['id_path' => 'missing']);
+checkSame($indexed['items'][0]['external_id'], '0', 'missing id uses the index');
+
+$missing = CmsSync::mapPayload(['data' => []], ['list_path' => 'data.missing']);
+checkSame($missing['ok'], false, 'missing list_path fails');
+
+check(CmsSync::urlError('https://example.com/posts.json') === null, 'https url accepted');
+check(CmsSync::urlError('http://example.com/a') === null, 'http url accepted');
+check(is_string(CmsSync::urlError('ftp://example.com/a')), 'ftp url rejected');
+check(is_string(CmsSync::urlError('https://user:pass@example.com/a')), 'url credentials rejected');
+check(is_string(CmsSync::urlError('')), 'blank url rejected');
+$badFetch = CmsSync::fetch('ftp://example.com/posts.json');
+checkSame($badFetch['ok'], false, 'fetch rejects a non-http url');
+
+$entries = [
+    ['source_id' => 2, 'external_id' => '1', 'data' => ['title' => 'News', 'slug' => 'news', 'tags' => ['php', 'cms'], 'categories' => ['writing']]],
+    ['source_id' => 2, 'external_id' => '2', 'data' => ['title' => 'Other', 'slug' => 'other', 'tags' => 'design', 'categories' => ['design'], 'url' => 'https://example.com/other']],
+    ['source_id' => 2, 'external_id' => '3', 'data' => ['title' => 'Third', 'tags' => ['php'], 'categories' => ['writing', 'notes']]],
+    ['source_id' => 4, 'external_id' => '9', 'data' => ['title' => 'Elsewhere', 'tags' => ['php'], 'categories' => ['writing']]],
+];
+$tagged = CmsSync::listItems(CmsSync::entriesFor($entries, 2), 10, 'php', '');
+checkSame(array_column($tagged, 'id'), ['1', '3'], 'tag filter is exact');
+checkSame($tagged[0]['url'], 'posts/news.html', 'url falls back to the post path');
+$categorized = CmsSync::listItems(CmsSync::entriesFor($entries, 2), 10, '', ['writing', 'missing']);
+checkSame(array_column($categorized, 'title'), ['News', 'Third'], 'category list matches any exact term');
+$limited = CmsSync::listItems(CmsSync::entriesFor($entries, 2), 1, '', 'writing');
+checkSame(count($limited), 1, 'limit stops the list');
+checkSame($limited[0]['title'], 'News', 'limit keeps the first match');
+$defaulted = CmsSync::listItems(CmsSync::entriesFor($entries, 2), 0, '', '');
+checkSame(count($defaulted), 3, 'limit below 1 becomes 10');
+$capped = CmsSync::listItems(array_fill(0, 120, ['source_id' => 1, 'external_id' => 'n', 'data' => ['title' => 'N']]), 500, '', '');
+checkSame(count($capped), 100, 'limit above 100 is capped');
+checkSame($defaulted[1]['url'], 'https://example.com/other', 'explicit url is kept');
+
+$blocks = CmsSync::overlay([
+    [
+        'block_type' => ['slug' => 'cms_list'],
+        'data' => [
+            'heading' => 'Latest',
+            '_cms' => ['source_id' => '2', 'entry_key' => null],
+            'limit' => 10,
+            'tag' => ['php'],
+        ],
+        'children' => [
+            [
+                'block_type' => ['slug' => 'cms_entry'],
+                'data' => [
+                    'title' => 'Old',
+                    '_cms' => ['source_id' => 2, 'entry_key' => '1'],
+                ],
+            ],
+        ],
+    ],
+    [
+        'slug' => 'hero',
+        'data' => ['title' => 'Stay', '_cms' => ['source_id' => 2, 'entry_key' => null]],
+    ],
+], $entries);
+checkSame($blocks[0]['data']['heading'], 'Latest', 'list binding keeps its own fields');
+checkSame(array_column($blocks[0]['data']['items'], 'id'), ['1', '3'], 'compile overlay filters the list');
+checkSame($blocks[0]['children'][0]['data']['title'], 'News', 'entry overlay replaces fields');
+checkSame($blocks[0]['children'][0]['data']['_cms']['entry_key'], '1', 'entry overlay keeps _cms');
+checkSame($blocks[1]['data']['title'], 'Stay', 'empty entry key is left alone');
+
+$post = [
+    'id' => 4,
+    'title' => 'A & B',
+    'slug' => 'a-b',
+    'body_html' => '<p>Body</p>',
+    'body_markdown' => 'Body',
+    'excerpt' => 'Short',
+    'featured_image' => 'uploads/a.jpg',
+    'author_name' => 'Ada',
+    'author_url' => 'https://example.com/ada',
+    'categories' => ['News'],
+    'tags' => ['launch'],
+    'published_at' => '2024-01-02 03:04:05',
+    'updated_at' => '2024-01-03 00:00:00',
+    'seo_title' => 'SEO',
+    'seo_description' => 'Meta <raw>',
+    'status' => 'published',
+];
+$payload = CmsPublish::entryPayload($post);
+checkSame($payload['id'], '4', 'entry id is a string');
+checkSame($payload['url'], 'posts/a-b.html', 'entry url');
+checkSame($payload['body'], '<p>Body</p>', 'entry body is html');
+
+$article = CmsPublish::article($post);
+check(str_contains($article, '<h1 itemprop="headline">A &amp; B</h1>'), 'article escapes the title');
+check(str_contains($article, '<time datetime="2024-01-02 03:04:05">2024-01-02 03:04:05</time>'), 'article time');
+check(str_contains($article, 'Ada · <time'), 'article joins author and time');
+check(str_contains($article, '<img src="uploads/a.jpg"'), 'article hero');
+check(str_contains($article, '<div class="prose post-article__body" itemprop="articleBody"><p>Body</p></div>'), 'article keeps clean html');
+check(str_contains($article, 'News · #launch'), 'article taxonomy');
+
+$index = CmsPublish::indexSection([
+    ['title' => 'A & B', 'href' => '/posts/a-b.html', 'excerpt' => 'Short', 'published_at' => '2024-01-02'],
+]);
+check(str_contains($index, 'href="/posts/a-b.html"'), 'index uses the public href');
+check(str_contains($index, 'A &amp; B'), 'index escapes the title');
+
+$json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
+check(str_contains($json, '\u003c'), 'json-ld escapes tags');
+check(!str_contains($json, '<'), 'json-ld has no raw less-than');
+
+$second = [
+    'title' => 'Two',
+    'link' => 'https://example.com/posts/two.html',
+    'description' => 'Second',
+    'published_at' => '2024-02-03 04:05:06',
+];
+$feed = CmsPublish::feedXml([
+    'title' => 'Example',
+    'link' => 'https://example.com/',
+    'self' => 'https://example.com/feed.xml',
+], [
+    [
+        'title' => 'A & B',
+        'link' => 'https://example.com/posts/a-b.html',
+        'description' => 'First',
+        'published_at' => '2024-01-02 03:04:05',
+    ],
+    $second,
+]);
+check(str_starts_with($feed, '<?xml version="1.0" encoding="UTF-8"?>'), 'rss declaration');
+check(str_contains($feed, '<title>Example</title>'), 'rss channel title');
+check(str_contains($feed, '<link>https://example.com/</link>'), 'rss channel link');
+check(str_contains($feed, '<description>Posts from Example</description>'), 'rss channel description');
+check(str_contains($feed, 'href="https://example.com/feed.xml"'), 'rss atom self link');
+check(str_contains($feed, 'rel="self"'), 'rss atom self rel');
+checkSame(substr_count($feed, '<item>'), 2, 'rss has two items');
+check(str_contains($feed, '<title>A &amp; B</title>'), 'rss escapes the item title');
+check(str_contains($feed, '<link>https://example.com/posts/a-b.html</link>'), 'rss first item link');
+check(str_contains($feed, '<guid>https://example.com/posts/a-b.html</guid>'), 'rss guid matches the link');
+check(str_contains($feed, '<link>https://example.com/posts/two.html</link>'), 'rss second item link');
+check(str_contains($feed, '<description>Second</description>'), 'rss second description');
+check((bool) preg_match('/<pubDate>[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} [+-]\d{4}<\/pubDate>/', $feed), 'rss pubDate');
+
+$sitemap = CmsPublish::sitemapXml([
+    ['loc' => 'https://example.com/about.html', 'lastmod' => '2024-05-01 12:00:00'],
+    ['loc' => 'https://example.com/posts/index.html', 'lastmod' => '2024-05-02'],
+    ['loc' => 'https://example.com/posts/a-b.html', 'lastmod' => '2024-01-03 00:00:00'],
+    ['loc' => 'https://example.com/posts/two.html', 'lastmod' => '2024-02-03'],
+]);
+check(str_contains($sitemap, 'http://www.sitemaps.org/schemas/sitemap/0.9'), 'sitemap namespace');
+checkSame(substr_count($sitemap, '<url>'), 4, 'sitemap has pages, the index, and two posts');
+check(str_contains($sitemap, '<loc>https://example.com/about.html</loc><lastmod>2024-05-01</lastmod>'), 'sitemap page lastmod');
+check(str_contains($sitemap, '<loc>https://example.com/posts/a-b.html</loc><lastmod>2024-01-03</lastmod>'), 'sitemap first post');
+check(str_contains($sitemap, '<loc>https://example.com/posts/two.html</loc><lastmod>2024-02-03</lastmod>'), 'sitemap second post');
+check(str_contains(CmsPublish::sitemapXml([['loc' => 'https://example.com/a?b=1&c=2', 'lastmod' => '2024-01-01']]), 'a?b=1&amp;c=2'), 'sitemap escapes locs');
+
+if ($failures > 0) {
+    fwrite(STDERR, "{$failures} failed\n");
+    exit(1);
+}
+
+echo "all passed\n";
