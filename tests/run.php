@@ -76,6 +76,13 @@ checkSame(CmsStore::slugify('', 'Hello World'), 'hello-world', 'slug from title'
 checkSame(CmsStore::slugify('  Foo_Bar  ', 'ignored'), 'foo-bar', 'slug normalized');
 checkSame(CmsStore::slugify('', '!!!'), 'post', 'empty slug fallback');
 checkSame(CmsStore::stringList('a, b, a'), ['a', 'b'], 'comma list unique');
+checkSame(CmsStore::blockSlug('cms_entry'), 'cms-entry', 'host stores cms_entry with a hyphen');
+checkSame(CmsStore::blockSlug('cms_list'), 'cms-list', 'host stores cms_list with a hyphen');
+check(CmsStore::blockTypePresent(['cms-entry', 'hero'], 'cms_entry'), 'existing cms-entry blocks a second create');
+check(CmsStore::blockTypePresent(['cms_entry'], 'cms_entry'), 'existing cms_entry blocks a second create');
+check(CmsStore::blockTypePresent(['cms-list'], 'cms_list'), 'existing cms-list blocks a second create');
+check(!CmsStore::blockTypePresent(['hero', 'html'], 'cms_list'), 'a missing list type is still created');
+check(CmsStore::isListSlug('cms_list') && CmsStore::isListSlug('cms-list'), 'both list slugs are the list block');
 
 $mapped = CmsSync::mapPayload([
     'data' => [
@@ -178,6 +185,13 @@ checkSame(array_column($blocks[0]['data']['items'], 'id'), ['1', '3'], 'compile 
 checkSame($blocks[0]['children'][0]['data']['title'], 'News', 'entry overlay replaces fields');
 checkSame($blocks[0]['children'][0]['data']['_cms']['entry_key'], '1', 'entry overlay keeps _cms');
 checkSame($blocks[1]['data']['title'], 'Stay', 'empty entry key is left alone');
+$hyphenList = CmsSync::overlay([
+    [
+        'block_type' => ['slug' => 'cms-list'],
+        'data' => ['_cms' => ['source_id' => 2, 'entry_key' => null], 'limit' => 1],
+    ],
+], $entries);
+checkSame(array_column($hyphenList[0]['data']['items'], 'id'), ['1'], 'hyphenated list slug still lists entries');
 
 $post = [
     'id' => 4,

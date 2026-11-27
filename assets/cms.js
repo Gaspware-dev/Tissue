@@ -389,7 +389,7 @@ function wireBind(sneeze) {
 
   const render = async () => {
     rendering = true;
-    const isList = block?.block_type?.slug === 'cms_list';
+    const isList = isCmsList(block);
     const binding = block?.data?._cms || {};
     help.textContent = !block
       ? 'Select a block to bind it to the CMS.'
@@ -424,7 +424,7 @@ function wireBind(sneeze) {
 
   const writeBinding = async () => {
     if (rendering || !block) return;
-    const isList = block.block_type?.slug === 'cms_list';
+    const isList = isCmsList(block);
     const sourceId = sourceSelect.value ? Number(sourceSelect.value) : 0;
     const partial = {
       _cms: {
@@ -465,7 +465,7 @@ function wireBind(sneeze) {
 
   sourceSelect.addEventListener('change', async () => {
     if (rendering || !block) return;
-    const isList = block.block_type?.slug === 'cms_list';
+    const isList = isCmsList(block);
     if (!isList) {
       try {
         await fillEntries(sourceSelect.value, '');
@@ -492,6 +492,11 @@ function wireBind(sneeze) {
   }).catch((error) => {
     sneeze.studio.notify(error.message || 'CMS binding failed', true);
   });
+}
+
+function isCmsList(block) {
+  const slug = String(block?.block_type?.slug || '');
+  return slug === 'cms_list' || slug === 'cms-list';
 }
 
 function escapeHtml(value) {
