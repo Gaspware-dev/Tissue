@@ -192,6 +192,37 @@ class CmsStore
         $this->saveEntries($keep);
     }
 
+    /**
+     * Same slug the host stores for a block type: non-alphanumerics become hyphens.
+     * cms_entry and cms-entry are one type.
+     */
+    public static function blockSlug(string $slug): string
+    {
+        $slug = strtolower(trim($slug));
+        $slug = preg_replace('/[^a-z0-9]+/', '-', $slug) ?? '';
+        return trim($slug, '-');
+    }
+
+    public static function isListSlug(string $slug): bool
+    {
+        return self::blockSlug($slug) === 'cms-list';
+    }
+
+    /** @param list<string> $existingSlugs */
+    public static function blockTypePresent(array $existingSlugs, string $wanted): bool
+    {
+        $wantedKey = self::blockSlug($wanted);
+        if ($wantedKey === '') {
+            return false;
+        }
+        foreach ($existingSlugs as $slug) {
+            if ($slug === $wanted || self::blockSlug($slug) === $wantedKey) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static function slugify(string $slug, string $title): string
     {
         $slug = trim($slug);

@@ -453,7 +453,7 @@ class CmsPlugin implements SneezePlugin
             $slug = (string) ($node['block_type']['slug'] ?? '');
             if ($cms !== null && (int) ($cms['source_id'] ?? 0) === $sourceId) {
                 $key = $cms['entry_key'] ?? null;
-                $isList = $slug === 'cms_list' || $key === null || $key === '';
+                $isList = CmsStore::isListSlug($slug) || $key === null || $key === '';
                 if (!$isList) {
                     $entry = CmsSync::findEntry($entries, $sourceId, (string) $key);
                     if ($entry !== null) {
@@ -662,14 +662,19 @@ class CmsPlugin implements SneezePlugin
 
     private function ensureBlockTypes(PluginApi $api): void
     {
-        $have = [];
+        $existing = [];
         foreach ($api->blockTypes() as $type) {
-            $have[(string) ($type['slug'] ?? '')] = true;
+            if (is_array($type) && ($type['slug'] ?? '') !== '') {
+                $existing[] = (string) $type['slug'];
+            }
         }
         foreach ($this->blockTypeDefs() as $def) {
-            if (!isset($have[$def['slug']])) {
-                $api->saveBlockType($def);
+            $slug = (string) $def['slug'];
+            if (CmsStore::blockTypePresent($existing, $slug)) {
+                continue;
             }
+            $api->saveBlockType($def);
+            $existing[] = $slug;
         }
     }
 

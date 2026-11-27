@@ -154,7 +154,7 @@ class CmsSync
             $data = is_array($block['data'] ?? null) ? $block['data'] : [];
             $slug = (string) ($block['block_type']['slug'] ?? $block['slug'] ?? '');
             $cms = is_array($data['_cms'] ?? null) ? $data['_cms'] : null;
-            if ($slug === 'cms_list') {
+            if (CmsStore::isListSlug($slug)) {
                 $sourceId = (int) ($cms['source_id'] ?? 0);
                 $matched = self::entriesFor($entries, $sourceId);
                 $data['items'] = $sourceId > 0
