@@ -1,0 +1,101 @@
+.cms-tabs {
+  display: flex;
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+
+.cms-tabs button {
+  border: 1px solid var(--color-border, #d7d2c8);
+  background: transparent;
+  border-radius: 999px;
+  padding: .35rem .8rem;
+  cursor: pointer;
+}
+
+.cms-tabs button.is-active {
+  background: var(--color-ink, #1c1915);
+  color: var(--color-paper, #fff);
+  border-color: transparent;
+}
+
+.cms-panel { display: none; }
+.cms-panel.is-active { display: block; }
+
+.cms-posts-layout {
+  display: grid;
+  grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.cms-posts-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  align-items: center;
+}
+
+.cms-posts-toolbar h3 { margin-right: auto; }
+
+.cms-image-field {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+}
+
+.cms-image-field input { flex: 1; }
+
+.cms-md-preview {
+  border: 1px solid var(--color-border, #d7d2c8);
+  border-radius: var(--radius-md, 8px);
+  padding: .75rem 1rem;
+  min-height: 4.5rem;
+  background: var(--color-paper, #fff);
+}
+
+.cms-entries {
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: .75rem 1rem;
+  border: 1px solid var(--color-border, #d7d2c8);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-paper, #fff);
+}
+
+.cms-bind h4 { margin: 0 0 .35rem; }
+
+.cms-media {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 16, 12, .45);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.cms-media[hidden] { display: none; }
+
+.cms-media__panel {
+  width: min(32rem, 100%);
+  max-height: 70vh;
+  overflow: auto;
+  background: var(--color-paper, #fff);
+  border-radius: var(--radius-md, 12px);
+  padding: 1rem;
+}
+
+.cms-media__bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: .75rem;
+}
+
+[data-cms-admin][hidden] { display: none !important; }
+
+@media (max-width: 800px) {
+  .cms-posts-layout { grid-template-columns: 1fr; }
+}

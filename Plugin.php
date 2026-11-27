@@ -1,0 +1,973 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/src/CmsMarkdown.php';
+require_once __DIR__ . '/src/CmsStore.php';
+require_once __DIR__ . '/src/CmsSync.php';
+require_once __DIR__ . '/src/CmsPublish.php';
+
+class CmsPlugin implements SneezePlugin
+{
+    public function boot(PluginApi $api): void
+    {
+        (new CmsStore($api))->ensureBuiltin();
+        $this->ensureTemplate($api);
+        $this->ensureBlockTypes($api);
+        $this->registerRoutes($api);
+
+        $api->filter('compile.blocks', static function (mixed $value, array $context) use ($api): mixed {
+            unset($context);
+            if (!is_array($value)) {
+                return $value;
+            }
+            return CmsSync::overlay($value, (new CmsStore($api))->entries());
+        });
+
+        $api->on('publish.finished', function (array $context) use ($api): void {
+            $scope = (string) ($context['scope'] ?? '');
+            if ($scope === 'all') {
+                $this->publishStatic($api, true);
+            } elseif ($scope === 'page') {
+                $this->publishStatic($api, false);
+            }
+        });
+
+        $api->workspace([
+            'id' => 'cms',
+            'label' => 'CMS',
+            'html' => $this->workspaceHtml(),
+            'script' => 'assets/cms.js',
+            'style' => 'assets/cms.css',
+        ]);
+        $api->sideTab([
+            'id' => 'bind',
+            'label' => 'CMS',
+            'html' => $this->bindHtml(),
+            'script' => 'assets/cms.js',
+            'style' => 'assets/cms.css',
+        ]);
+    }
+
+    private function registerRoutes(PluginApi $api): void
+    {
+        $api->route('GET', 'posts', function (array $body, array $query) use ($api): array {
+            unset($body);
+            $store = new CmsStore($api);
+            $id = (int) ($query['id'] ?? 0);
+            if ($id > 0) {
+                $post = $this->findById($store->posts(), $id);
+                return $post ? ['post' => $post] : $this->fail('Post not found');
+            }
+            return ['posts' => $this->sortedPosts($store->posts())];
+        });
+
+        $api->route('POST', 'posts', function (array $body) use ($api): array {
+            return $this->savePost($api, new CmsStore($api), $body);
+        });
+
+        $api->route('DELETE', 'posts', function (array $body, array $query) use ($api): array {
+            unset($body);
+            return $this->deletePost($api, new CmsStore($api), (int) ($query['id'] ?? 0));
+        });
+
+        $api->route('POST', 'posts/publish', function () use ($api): array {
+            $posts = $this->publishedPosts((new CmsStore($api))->posts());
+            $this->publishStatic($api, true);
+            $written = [];
+            foreach ($posts as $post) {
+                $written[] = [
+                    'id' => $post['id'],
+                    'slug' => $post['slug'],
+                    'path' => 'posts/' . $post['slug'] . '.html',
+                ];
+            }
+            return ['ok' => true, 'posts' => $written, 'index' => 'posts/index.html'];
+        });
+
+        $api->route('POST', 'markdown', function (array $body) use ($api): array {
+            $html = $api->cleanHtml(CmsMarkdown::toHtml((string) ($body['markdown'] ?? '')));
+            return ['html' => $html];
+        });
+
+        $api->route('GET', 'sources', function (array $body, array $query) use ($api): array {
+            unset($body);
+            $store = new CmsStore($api);
+            $id = (int) ($query['id'] ?? 0);
+            if ($id > 0) {
+                $source = $this->findById($store->sources(), $id);
+                if ($source === null) {
+                    return $this->fail('Source not found');
+                }
+                return [
+                    'source' => $source,
+                    'entries' => CmsSync::entriesFor($store->entries(), $id),
+                ];
+            }
+            return ['sources' => $store->sources()];
+        });
+
+        $api->route('POST', 'sources', function (array $body) use ($api): array {
+            return $this->saveSource(new CmsStore($api), $body);
+        }, ['admin' => true]);
+
+        $api->route('DELETE', 'sources', function (array $body, array $query) use ($api): array {
+            unset($body);
+            return $this->deleteSource(new CmsStore($api), (int) ($query['id'] ?? 0));
+        }, ['admin' => true]);
+
+        $api->route('POST', 'sources/sync', function (array $body, array $query) use ($api): array {
+            $id = (int) ($body['id'] ?? $query['id'] ?? 0);
+            return $this->syncSource($api, new CmsStore($api), $id);
+        }, ['admin' => true]);
+
+        $api->route('GET', 'me', function () use ($api): array {
+            $user = $api->user();
+            if ($user === null) {
+                return $this->fail('Not signed in');
+            }
+            return [
+                'id' => (int) $user['id'],
+                'username' => (string) $user['username'],
+                'role' => (string) $user['role'],
+            ];
+        });
+
+        $api->route('GET', 'media', function () use ($api): array {
+            return ['media' => $api->media()];
+        });
+    }
+
+    /** @param array<string, mixed> $body */
+    private function savePost(PluginApi $api, CmsStore $store, array $body): array
+    {
+        $id = (int) ($body['id'] ?? 0);
+        $posts = $store->posts();
+        $previous = $id > 0 ? $this->findById($posts, $id) : null;
+        if ($id > 0 && $previous === null) {
+            return $this->fail('Post not found');
+        }
+        $title = trim((string) ($body['title'] ?? ''));
+        if ($title === '') {
+            return $this->fail('title required');
+        }
+        $slug = CmsStore::slugify((string) ($body['slug'] ?? ''), $title);
+        foreach ($posts as $post) {
+            if ((string) ($post['slug'] ?? '') === $slug && (int) ($post['id'] ?? 0) !== $id) {
+                return $this->fail('Slug already in use');
+            }
+        }
+
+        $status = ($body['status'] ?? 'draft') === 'published' ? 'published' : 'draft';
+        $excerpt = trim((string) ($body['excerpt'] ?? ''));
+        $featured = trim((string) ($body['featured_image'] ?? ''));
+        $publishedAt = trim((string) ($body['published_at'] ?? ''));
+        $now = date('Y-m-d H:i:s');
+        if ($status === 'published' && $publishedAt === '') {
+            $publishedAt = $now;
+        }
+        $record = [
+            'id' => $id > 0 ? $id : $store->allocatePostId(),
+            'title' => $title,
+            'slug' => $slug,
+            'body_markdown' => (string) ($body['body_markdown'] ?? ''),
+            'body_html' => $api->cleanHtml(CmsMarkdown::toHtml((string) ($body['body_markdown'] ?? ''))),
+            'excerpt' => $excerpt,
+            'featured_image' => $featured,
+            'author_name' => trim((string) ($body['author_name'] ?? '')),
+            'author_url' => trim((string) ($body['author_url'] ?? '')),
+            'categories' => CmsStore::stringList($body['categories'] ?? []),
+            'tags' => CmsStore::stringList($body['tags'] ?? []),
+            'status' => $status,
+            'published_at' => $publishedAt === '' ? null : $publishedAt,
+            'seo_title' => trim((string) ($body['seo_title'] ?? '')) ?: $title,
+            'seo_description' => trim((string) ($body['seo_description'] ?? '')) ?: $excerpt,
+            'og_image' => trim((string) ($body['og_image'] ?? '')) ?: $featured,
+            'canonical_url' => trim((string) ($body['canonical_url'] ?? '')),
+            'robots' => trim((string) ($body['robots'] ?? '')) ?: 'index,follow',
+            'created_at' => (string) ($previous['created_at'] ?? $now),
+            'updated_at' => $now,
+        ];
+
+        $next = [];
+        $replaced = false;
+        foreach ($posts as $post) {
+            if ((int) ($post['id'] ?? 0) === (int) $record['id']) {
+                $next[] = $record;
+                $replaced = true;
+            } else {
+                $next[] = $post;
+            }
+        }
+        if (!$replaced) {
+            $next[] = $record;
+        }
+        $store->savePosts($next);
+        $this->syncPostEntry($store, $record, $now);
+        $builtin = $store->ensureBuiltin();
+        $this->applyBindings($api, $store, (int) $builtin['id']);
+        return ['post' => $record];
+    }
+
+    private function deletePost(PluginApi $api, CmsStore $store, int $id): array
+    {
+        if ($id < 1 || $this->findById($store->posts(), $id) === null) {
+            return $this->fail('Post not found');
+        }
+        $posts = [];
+        foreach ($store->posts() as $post) {
+            if ((int) ($post['id'] ?? 0) !== $id) {
+                $posts[] = $post;
+            }
+        }
+        $store->savePosts($posts);
+        $builtin = $store->ensureBuiltin();
+        $store->removeEntry((int) $builtin['id'], (string) $id);
+        $this->applyBindings($api, $store, (int) $builtin['id']);
+        return ['ok' => true];
+    }
+
+    /** @param array<string, mixed> $post */
+    private function syncPostEntry(CmsStore $store, array $post, string $now): void
+    {
+        $builtin = $store->ensureBuiltin();
+        $sourceId = (int) $builtin['id'];
+        $externalId = (string) $post['id'];
+        if (($post['status'] ?? '') !== 'published') {
+            $store->removeEntry($sourceId, $externalId);
+            return;
+        }
+        $store->upsertEntry($sourceId, $externalId, CmsPublish::entryPayload($post), $now);
+    }
+
+    /** @param array<string, mixed> $body */
+    private function saveSource(CmsStore $store, array $body): array
+    {
+        $name = trim((string) ($body['name'] ?? ''));
+        if ($name === '') {
+            return $this->fail('name required');
+        }
+        $id = (int) ($body['id'] ?? 0);
+        $sources = $store->sources();
+        if ($id > 0) {
+            $updated = null;
+            foreach ($sources as &$source) {
+                if ((int) ($source['id'] ?? 0) !== $id) {
+                    continue;
+                }
+                if (($source['adapter'] ?? '') === 'builtin_posts') {
+                    $source['name'] = $name;
+                    $updated = $source;
+                    break;
+                }
+                $config = $this->sourceConfig($body);
+                if (isset($config['error'])) {
+                    return $this->fail((string) $config['error']);
+                }
+                $source['name'] = $name;
+                $source['adapter'] = 'http_json';
+                $source['config'] = $config;
+                $updated = $source;
+                break;
+            }
+            unset($source);
+            if ($updated === null) {
+                return $this->fail('Source not found');
+            }
+            $store->saveSources($sources);
+            return ['source' => $updated];
+        }
+        if (($body['adapter'] ?? '') === 'builtin_posts') {
+            return $this->fail('The built-in posts source already exists');
+        }
+        $config = $this->sourceConfig($body);
+        if (isset($config['error'])) {
+            return $this->fail((string) $config['error']);
+        }
+        $source = [
+            'id' => $store->allocateSourceId(),
+            'name' => $name,
+            'adapter' => 'http_json',
+            'config' => $config,
+            'last_synced_at' => null,
+            'last_error' => null,
+        ];
+        $sources[] = $source;
+        $store->saveSources($sources);
+        return ['source' => $source];
+    }
+
+    private function deleteSource(CmsStore $store, int $id): array
+    {
+        $source = $this->findById($store->sources(), $id);
+        if ($source === null) {
+            return $this->fail('Source not found');
+        }
+        if (($source['adapter'] ?? '') === 'builtin_posts') {
+            return $this->fail('Cannot delete the built-in posts source');
+        }
+        $sources = [];
+        foreach ($store->sources() as $row) {
+            if ((int) ($row['id'] ?? 0) !== $id) {
+                $sources[] = $row;
+            }
+        }
+        $store->saveSources($sources);
+        $store->removeSourceEntries($id);
+        return ['ok' => true];
+    }
+
+    private function syncSource(PluginApi $api, CmsStore $store, int $id): array
+    {
+        $source = $this->findById($store->sources(), $id);
+        if ($source === null) {
+            return $this->fail('Source not found');
+        }
+        $now = date('Y-m-d H:i:s');
+        if (($source['adapter'] ?? '') === 'builtin_posts') {
+            $rows = [];
+            foreach ($this->publishedPosts($store->posts()) as $post) {
+                $rows[] = [
+                    'external_id' => (string) $post['id'],
+                    'data' => CmsPublish::entryPayload($post),
+                ];
+            }
+            $store->replaceSourceEntries($id, $rows, $now);
+            $this->markSynced($store, $id, $now, null);
+            $applied = $this->applyBindings($api, $store, $id);
+            return [
+                'ok' => true,
+                'fetched' => count($rows),
+                'applied' => $applied,
+                'entries' => CmsSync::entriesFor($store->entries(), $id),
+            ];
+        }
+
+        $config = is_array($source['config'] ?? null) ? $source['config'] : [];
+        $fetched = CmsSync::fetch(trim((string) ($config['url'] ?? '')));
+        if (!$fetched['ok']) {
+            $this->markSynced($store, $id, null, (string) $fetched['error']);
+            return $this->fail((string) $fetched['error']);
+        }
+        $mapped = CmsSync::mapPayload($fetched['payload'], $config);
+        if (!$mapped['ok']) {
+            $this->markSynced($store, $id, null, (string) $mapped['error']);
+            return $this->fail((string) $mapped['error']);
+        }
+        foreach ($mapped['items'] as $item) {
+            $store->upsertEntry($id, $item['external_id'], $item['data'], $now);
+        }
+        $this->markSynced($store, $id, $now, null);
+        $applied = $this->applyBindings($api, $store, $id);
+        return [
+            'ok' => true,
+            'fetched' => count($mapped['items']),
+            'applied' => $applied,
+            'entries' => CmsSync::entriesFor($store->entries(), $id),
+        ];
+    }
+
+    private function markSynced(CmsStore $store, int $id, ?string $syncedAt, ?string $error): void
+    {
+        $sources = $store->sources();
+        foreach ($sources as &$source) {
+            if ((int) ($source['id'] ?? 0) !== $id) {
+                continue;
+            }
+            if ($error === null) {
+                $source['last_synced_at'] = $syncedAt;
+            }
+            $source['last_error'] = $error;
+            break;
+        }
+        unset($source);
+        $store->saveSources($sources);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    private function sourceConfig(array $body): array
+    {
+        $config = $body['config'] ?? [];
+        if (!is_array($config) || ($config !== [] && array_is_list($config))) {
+            return ['error' => 'config must be an object'];
+        }
+        $mapping = $config['mapping'] ?? [];
+        if (!is_array($mapping) || ($mapping !== [] && array_is_list($mapping))) {
+            return ['error' => 'mapping must be an object'];
+        }
+        $url = trim((string) ($config['url'] ?? ''));
+        $error = CmsSync::urlError($url);
+        if ($error !== null) {
+            return ['error' => $error];
+        }
+        $clean = [];
+        foreach ($mapping as $field => $path) {
+            if (!is_string($field) || ($path !== null && !is_scalar($path))) {
+                return ['error' => 'mapping must be an object'];
+            }
+            $clean[$field] = $path === null ? '' : (string) $path;
+        }
+        return [
+            'url' => $url,
+            'list_path' => trim((string) ($config['list_path'] ?? '')),
+            'id_path' => trim((string) ($config['id_path'] ?? '')) ?: 'id',
+            'mapping' => $clean,
+        ];
+    }
+
+    private function applyBindings(PluginApi $api, CmsStore $store, int $sourceId): int
+    {
+        $applied = 0;
+        $entries = $store->entries();
+        foreach ($api->pages() as $page) {
+            if (!is_array($page) || !isset($page['id'])) {
+                continue;
+            }
+            $full = $api->page((int) $page['id']);
+            $tree = is_array($full['blocks'] ?? null) ? $full['blocks'] : [];
+            $changed = false;
+            $tree = $this->mergeBindings($tree, $entries, $sourceId, $changed, $applied);
+            if ($changed) {
+                $api->saveBlocks((int) $page['id'], $tree);
+            }
+        }
+        return $applied;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $nodes
+     * @param list<array<string, mixed>> $entries
+     * @return list<array<string, mixed>>
+     */
+    private function mergeBindings(array $nodes, array $entries, int $sourceId, bool &$changed, int &$applied): array
+    {
+        foreach ($nodes as &$node) {
+            if (!is_array($node)) {
+                continue;
+            }
+            $data = is_array($node['data'] ?? null) ? $node['data'] : [];
+            $cms = is_array($data['_cms'] ?? null) ? $data['_cms'] : null;
+            $slug = (string) ($node['block_type']['slug'] ?? '');
+            if ($cms !== null && (int) ($cms['source_id'] ?? 0) === $sourceId) {
+                $key = $cms['entry_key'] ?? null;
+                $isList = $slug === 'cms_list' || $key === null || $key === '';
+                if (!$isList) {
+                    $entry = CmsSync::findEntry($entries, $sourceId, (string) $key);
+                    if ($entry !== null) {
+                        $merged = array_merge($data, is_array($entry['data'] ?? null) ? $entry['data'] : []);
+                        $merged['_cms'] = $cms;
+                        if ($this->persistedData($node, $data) != $this->persistedData($node, $merged)) {
+                            $node['data'] = $merged;
+                            $changed = true;
+                            $applied++;
+                        }
+                    }
+                }
+            }
+            if (isset($node['children']) && is_array($node['children'])) {
+                $node['children'] = $this->mergeBindings($node['children'], $entries, $sourceId, $changed, $applied);
+            }
+        }
+        unset($node);
+        return $nodes;
+    }
+
+    /**
+     * Fields saveBlocks will keep. Extra entry keys must not force a rewrite.
+     *
+     * @param array<string, mixed> $node
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function persistedData(array $node, array $data): array
+    {
+        $names = [];
+        $fields = $node['block_type']['schema']['fields'] ?? null;
+        if (is_array($fields)) {
+            foreach ($fields as $field) {
+                if (is_array($field) && ($field['name'] ?? '') !== '') {
+                    $names[] = (string) $field['name'];
+                }
+            }
+        }
+        if ($names === []) {
+            return $data;
+        }
+        $out = [];
+        foreach ($names as $name) {
+            if (array_key_exists($name, $data)) {
+                $out[$name] = $data[$name];
+            }
+        }
+        $out['_cms'] = is_array($data['_cms'] ?? null) ? $data['_cms'] : null;
+        return $out;
+    }
+
+    private function publishStatic(PluginApi $api, bool $full): void
+    {
+        $posts = $this->publishedPosts((new CmsStore($api))->posts());
+        if ($full) {
+            $templateId = $this->postTemplateId($api);
+            foreach ($posts as $post) {
+                $api->writeSiteFile('posts/' . $post['slug'] . '.html', $api->compileDocument([
+                    'template_id' => $templateId,
+                    'page' => $this->postPage($api, $post),
+                    'content' => CmsPublish::article($post),
+                ]));
+            }
+            $indexPosts = [];
+            foreach ($posts as $post) {
+                $copy = $post;
+                $copy['href'] = $api->publicPath('posts/' . $post['slug'] . '.html');
+                $indexPosts[] = $copy;
+            }
+            $api->writeSiteFile('posts/index.html', $api->compileDocument([
+                'template_id' => $templateId,
+                'page' => $this->indexPage($api),
+                'content' => CmsPublish::indexSection($indexPosts),
+            ]));
+        }
+        $api->writeSiteFile('feed.xml', $this->feed($api, $posts));
+        $api->writeSiteFile('sitemap.xml', $this->sitemap($api, $posts));
+    }
+
+    /**
+     * @param list<array<string, mixed>> $posts
+     */
+    private function feed(PluginApi $api, array $posts): string
+    {
+        $site = $api->site();
+        $items = [];
+        foreach ($posts as $post) {
+            $description = trim((string) ($post['seo_description'] ?? ''));
+            if ($description === '') {
+                $description = trim((string) ($post['excerpt'] ?? ''));
+            }
+            $items[] = [
+                'title' => (string) ($post['title'] ?? ''),
+                'link' => $api->publicPath('posts/' . $post['slug'] . '.html'),
+                'description' => $description,
+                'published_at' => (string) ($post['published_at'] ?? $post['updated_at'] ?? ''),
+            ];
+        }
+        return CmsPublish::feedXml([
+            'title' => (string) ($site['title'] ?? ''),
+            'link' => $api->publicPath((string) ($site['home_url'] ?? 'index.html')),
+            'self' => $api->publicPath('feed.xml'),
+        ], $items);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $posts
+     */
+    private function sitemap(PluginApi $api, array $posts): string
+    {
+        $urls = [];
+        foreach ($api->pages() as $page) {
+            if (!is_array($page)) {
+                continue;
+            }
+            $urls[] = [
+                'loc' => $api->publicPath($api->pagePath((string) ($page['slug'] ?? ''))),
+                'lastmod' => $this->lastmod($page['updated_at'] ?? ''),
+            ];
+        }
+        $urls[] = [
+            'loc' => $api->publicPath('posts/index.html'),
+            'lastmod' => date('Y-m-d'),
+        ];
+        foreach ($posts as $post) {
+            $urls[] = [
+                'loc' => $api->publicPath('posts/' . $post['slug'] . '.html'),
+                'lastmod' => $this->lastmod($post['updated_at'] ?? $post['published_at'] ?? ''),
+            ];
+        }
+        return CmsPublish::sitemapXml($urls);
+    }
+
+    /** @param array<string, mixed> $post */
+    private function postPage(PluginApi $api, array $post): array
+    {
+        $slug = (string) $post['slug'];
+        $canonical = trim((string) ($post['canonical_url'] ?? ''));
+        if ($canonical === '') {
+            $canonical = $api->publicPath('posts/' . $slug . '.html');
+        }
+        $og = trim((string) ($post['og_image'] ?? ''));
+        if ($og === '') {
+            $og = trim((string) ($post['featured_image'] ?? ''));
+        }
+        $ogAbs = $og !== '' ? $api->publicPath($og) : '';
+        $seoTitle = trim((string) ($post['seo_title'] ?? '')) ?: (string) ($post['title'] ?? '');
+        $seoDescription = trim((string) ($post['seo_description'] ?? '')) ?: trim((string) ($post['excerpt'] ?? ''));
+        return [
+            'title' => (string) ($post['title'] ?? ''),
+            'slug' => 'posts/' . $slug,
+            'seo_title' => $seoTitle,
+            'seo_description' => $seoDescription,
+            'robots' => trim((string) ($post['robots'] ?? '')) ?: 'index,follow',
+            'canonical' => $canonical,
+            'og_image' => $ogAbs,
+            'json_ld' => CmsPublish::postJsonLd($post, $canonical, $ogAbs, (string) $api->site()['title']),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function indexPage(PluginApi $api): array
+    {
+        $site = $api->site();
+        $url = $api->publicPath('posts/index.html');
+        return [
+            'title' => 'Posts',
+            'slug' => 'posts/index',
+            'seo_title' => 'Posts',
+            'seo_description' => 'Posts from ' . (string) ($site['title'] ?? ''),
+            'robots' => 'index,follow',
+            'canonical' => $url,
+            'og_image' => '',
+            'json_ld' => CmsPublish::collectionJsonLd('Posts', $url),
+        ];
+    }
+
+    private function postTemplateId(PluginApi $api): int
+    {
+        $this->ensureTemplate($api);
+        foreach ($api->templates() as $tpl) {
+            if (($tpl['slug'] ?? '') === 'post') {
+                return (int) $tpl['id'];
+            }
+        }
+        return 0;
+    }
+
+    private function ensureTemplate(PluginApi $api): void
+    {
+        foreach ($api->templates() as $tpl) {
+            if (($tpl['slug'] ?? '') === 'post') {
+                return;
+            }
+        }
+        $feed = htmlspecialchars($api->publicPath('feed.xml'), ENT_QUOTES, 'UTF-8');
+        $api->saveTemplate([
+            'name' => 'Post',
+            'slug' => 'post',
+            'html' => $this->postTemplateHtml($feed),
+            'css' => $this->postTemplateCss(),
+            'js' => '',
+        ]);
+    }
+
+    private function ensureBlockTypes(PluginApi $api): void
+    {
+        $have = [];
+        foreach ($api->blockTypes() as $type) {
+            $have[(string) ($type['slug'] ?? '')] = true;
+        }
+        foreach ($this->blockTypeDefs() as $def) {
+            if (!isset($have[$def['slug']])) {
+                $api->saveBlockType($def);
+            }
+        }
+    }
+
+    private function postTemplateHtml(string $feedHref): string
+    {
+        return <<<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{page.seo_title}}</title>
+  <meta name="description" content="{{page.seo_description}}">
+  <meta name="robots" content="{{page.robots}}">
+  <link rel="canonical" href="{{page.canonical}}">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="{{page.seo_title}}">
+  <meta property="og:description" content="{{page.seo_description}}">
+  <meta property="og:url" content="{{page.canonical}}">
+  {{#if page.og_image}}<meta property="og:image" content="{{page.og_image}}">{{/if}}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{page.seo_title}}">
+  <meta name="twitter:description" content="{{page.seo_description}}">
+  {{#if page.og_image}}<meta name="twitter:image" content="{{page.og_image}}">{{/if}}
+  <link rel="alternate" type="application/rss+xml" title="{{site.title}} posts" href="{$feedHref}">
+  <script type="application/ld+json">{{{page.json_ld}}}</script>
+  <!-- sneeze:css -->
+</head>
+<body>
+  <!-- sneeze:header -->
+  <main class="site-main">
+    {{slot:content}}
+  </main>
+  <!-- sneeze:footer -->
+  <!-- sneeze:js -->
+</body>
+</html>
+HTML;
+    }
+
+    private function postTemplateCss(): string
+    {
+        return <<<'CSS'
+.post-article { padding: 2.5rem 0 3.5rem; }
+.post-article__header { max-width: 42rem; margin: 0 auto 1.75rem; }
+.post-article__meta { color: var(--color-muted); font-size: .92rem; margin: .75rem 0 0; }
+.post-article__hero { margin: 0 0 1.75rem; border-radius: var(--radius-md); overflow: hidden; }
+.post-article__hero img { width: 100%; display: block; }
+.post-article__body { max-width: 42rem; margin: 0 auto; }
+.post-article__tax { max-width: 42rem; margin: 2rem auto 0; color: var(--color-muted); font-size: .9rem; }
+.post-list { padding: 2.5rem 0 3.5rem; }
+.post-list__item { padding: 1.25rem 0; border-bottom: 1px solid var(--color-border); }
+.post-list__item h2 { margin: 0 0 .35rem; font-size: 1.35rem; }
+.post-list__item p { margin: 0; color: var(--color-muted); }
+CSS;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function blockTypeDefs(): array
+    {
+        return [
+            [
+                'name' => 'CMS entry',
+                'slug' => 'cms_entry',
+                'category' => 'cms',
+                'icon' => '◎',
+                'schema' => [
+                    'fields' => [
+                        ['name' => 'title', 'label' => 'Title', 'type' => 'text'],
+                        ['name' => 'excerpt', 'label' => 'Excerpt', 'type' => 'textarea'],
+                        ['name' => 'body', 'label' => 'Body HTML', 'type' => 'richtext'],
+                        ['name' => 'image', 'label' => 'Image', 'type' => 'image'],
+                        ['name' => 'url', 'label' => 'URL', 'type' => 'url'],
+                        ['name' => 'author_name', 'label' => 'Author', 'type' => 'text'],
+                    ],
+                    'slots' => [],
+                ],
+                'html' => <<<'HTML'
+<article class="cms-entry wrap">
+  {{#if image}}<div class="cms-entry__media"><img src="{{image}}" alt="" loading="lazy" decoding="async"></div>{{/if}}
+  <h2>{{title}}</h2>
+  {{#if author_name}}<p class="cms-entry__meta">{{author_name}}</p>{{/if}}
+  {{#if excerpt}}<p class="lede">{{excerpt}}</p>{{/if}}
+  <div class="prose">{{{body}}}</div>
+  {{#if url}}<p><a class="btn" href="{{url}}">Read more</a></p>{{/if}}
+</article>
+HTML,
+                'css' => <<<'CSS'
+.cms-entry { padding: 2rem 0; }
+.cms-entry__media { margin-bottom: 1rem; }
+.cms-entry__media img { border-radius: var(--radius-md); width: 100%; }
+.cms-entry__meta { color: var(--color-muted); font-size: .9rem; }
+CSS,
+                'js' => '',
+            ],
+            [
+                'name' => 'CMS list',
+                'slug' => 'cms_list',
+                'category' => 'cms',
+                'icon' => '☰',
+                'schema' => [
+                    'fields' => [
+                        ['name' => 'heading', 'label' => 'Heading', 'type' => 'text'],
+                        ['name' => 'limit', 'label' => 'Limit', 'type' => 'number'],
+                        ['name' => 'tag', 'label' => 'Filter tag', 'type' => 'text'],
+                        ['name' => 'category', 'label' => 'Filter category', 'type' => 'text'],
+                    ],
+                    'slots' => [],
+                ],
+                'html' => <<<'HTML'
+<section class="cms-list wrap">
+  {{#if heading}}<h2>{{heading}}</h2>{{/if}}
+  <div class="cms-list__items">
+    {{#each items}}
+    <article class="cms-list__item">
+      {{#if image}}<a href="{{url}}"><img src="{{image}}" alt="" loading="lazy" decoding="async"></a>{{/if}}
+      <h3><a href="{{url}}">{{title}}</a></h3>
+      {{#if excerpt}}<p>{{excerpt}}</p>{{/if}}
+    </article>
+    {{/each}}
+  </div>
+</section>
+HTML,
+                'css' => <<<'CSS'
+.cms-list { padding: 2rem 0; }
+.cms-list__items { display: grid; gap: 1.25rem; }
+.cms-list__item { padding: 1rem 0; border-bottom: 1px solid var(--color-border); }
+.cms-list__item img { border-radius: var(--radius-md); margin-bottom: .75rem; max-height: 12rem; width: 100%; object-fit: cover; }
+.cms-list__item h3 { margin: 0 0 .35rem; }
+.cms-list__item p { margin: 0; color: var(--color-muted); }
+CSS,
+                'js' => '',
+            ],
+        ];
+    }
+
+    private function workspaceHtml(): string
+    {
+        return <<<'HTML'
+<div id="cms-workspace">
+  <div class="cms-tabs" id="cms-tabs">
+    <button type="button" class="is-active" data-cms-tab="posts">Posts</button>
+    <button type="button" data-cms-tab="sources" data-cms-admin hidden>Remote sources</button>
+  </div>
+  <p id="cms-status" class="muted"></p>
+  <section class="cms-panel is-active" id="cms-panel-posts">
+    <div class="cms-posts-layout">
+      <div>
+        <div class="cms-posts-toolbar">
+          <h3>Posts</h3>
+          <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
+        </div>
+        <p class="muted">Markdown posts. Publishing writes static HTML under posts/, plus feed.xml and sitemap.xml.</p>
+        <ul class="events-list" id="cms-post-list"></ul>
+      </div>
+      <form id="cms-post-form" class="meta-form">
+        <input type="hidden" id="cms-post-id">
+        <div class="contact-form__field"><label for="cms-post-title">Title</label><input type="text" id="cms-post-title" required></div>
+        <div class="contact-form__field"><label for="cms-post-slug">Slug</label><input type="text" id="cms-post-slug" placeholder="my-post"></div>
+        <div class="contact-form__field"><label for="cms-post-status">Status</label>
+          <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
+        </div>
+        <div class="contact-form__field"><label for="cms-post-markdown">Body (Markdown)</label><textarea id="cms-post-markdown" rows="14"></textarea></div>
+        <div class="contact-form__field"><label>Markdown preview</label><div class="cms-md-preview prose" id="cms-post-preview"></div></div>
+        <div class="contact-form__field"><label for="cms-post-excerpt">Excerpt</label><textarea id="cms-post-excerpt" rows="3"></textarea></div>
+        <div class="contact-form__field"><label for="cms-post-featured">Featured image</label>
+          <div class="cms-image-field"><input type="text" id="cms-post-featured" placeholder="uploads/…"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button></div>
+        </div>
+        <div class="contact-form__field"><label for="cms-post-author-name">Author name</label><input type="text" id="cms-post-author-name"></div>
+        <div class="contact-form__field"><label for="cms-post-author-url">Author URL</label><input type="url" id="cms-post-author-url"></div>
+        <div class="contact-form__field"><label for="cms-post-categories">Categories (comma-separated)</label><input type="text" id="cms-post-categories" placeholder="news, product"></div>
+        <div class="contact-form__field"><label for="cms-post-tags">Tags (comma-separated)</label><input type="text" id="cms-post-tags" placeholder="launch, seo"></div>
+        <div class="contact-form__field"><label for="cms-post-published-at">Published at</label><input type="text" id="cms-post-published-at" placeholder="YYYY-MM-DD HH:MM:SS"></div>
+        <h3>SEO</h3>
+        <div class="contact-form__field"><label for="cms-post-seo-title">SEO title</label><input type="text" id="cms-post-seo-title"></div>
+        <div class="contact-form__field"><label for="cms-post-seo-description">Meta description</label><textarea id="cms-post-seo-description" rows="3"></textarea></div>
+        <div class="contact-form__field"><label for="cms-post-og-image">Open Graph image</label><input type="text" id="cms-post-og-image" placeholder="Defaults to featured image"></div>
+        <div class="contact-form__field"><label for="cms-post-canonical">Canonical URL</label><input type="url" id="cms-post-canonical" placeholder="Auto from site path if blank"></div>
+        <div class="contact-form__field"><label for="cms-post-robots">Robots</label>
+          <select id="cms-post-robots">
+            <option value="index,follow">index,follow</option>
+            <option value="noindex,follow">noindex,follow</option>
+            <option value="noindex,nofollow">noindex,nofollow</option>
+          </select>
+        </div>
+        <div class="contact-form__actions">
+          <button type="submit" class="btn btn--primary">Save post</button>
+          <button type="button" class="btn btn--ghost" id="cms-delete-post">Delete</button>
+        </div>
+      </form>
+    </div>
+  </section>
+  <section class="cms-panel" id="cms-panel-sources" data-cms-admin hidden>
+    <h3>Remote CMS cache</h3>
+    <p class="muted">Fetch remote JSON. Entries stay in this plugin and can bind to block fields. Visitors only see published HTML.</p>
+    <form id="cms-source-form" class="meta-form">
+      <input type="hidden" id="cms-source-id">
+      <div class="contact-form__field"><label for="cms-source-name">Source name</label><input type="text" id="cms-source-name" required></div>
+      <div id="cms-source-remote">
+        <div class="contact-form__field"><label for="cms-source-url">JSON URL</label><input type="url" id="cms-source-url" placeholder="https://example.com/api/posts"></div>
+        <div class="contact-form__field"><label for="cms-source-list-path">List path</label><input type="text" id="cms-source-list-path" placeholder="data.items (blank if the root is an array)"></div>
+        <div class="contact-form__field"><label for="cms-source-id-path">ID path</label><input type="text" id="cms-source-id-path" value="id"></div>
+        <div class="contact-form__field"><label for="cms-source-mapping">Field mapping (JSON)</label><textarea id="cms-source-mapping" rows="6" placeholder='{"title":"title","body":"content.html"}'></textarea></div>
+      </div>
+      <div class="contact-form__actions">
+        <button type="submit" class="btn btn--primary">Save source</button>
+        <button type="button" class="btn btn--ghost" id="cms-source-sync">Sync now</button>
+        <button type="button" class="btn btn--ghost" id="cms-source-delete">Delete</button>
+      </div>
+    </form>
+    <ul class="events-list" id="cms-source-list"></ul>
+    <h3>Cached entries</h3>
+    <pre class="cms-entries" id="cms-entries">No source selected.</pre>
+  </section>
+  <div id="cms-media" class="cms-media" hidden>
+    <div class="cms-media__panel">
+      <div class="cms-media__bar"><strong>Media</strong><button type="button" class="btn btn--ghost btn--sm" id="cms-media-close">Close</button></div>
+      <ul class="events-list" id="cms-media-list"></ul>
+    </div>
+  </div>
+</div>
+HTML;
+    }
+
+    private function bindHtml(): string
+    {
+        return <<<'HTML'
+<div id="cms-bind" class="cms-bind">
+  <h4>CMS cache</h4>
+  <p class="muted" id="cms-bind-help">Select a block to bind it to the CMS.</p>
+  <div class="contact-form__field">
+    <label for="cms-bind-source">Source</label>
+    <select id="cms-bind-source"></select>
+  </div>
+  <div class="contact-form__field" id="cms-bind-entry-field">
+    <label for="cms-bind-entry">Entry</label>
+    <select id="cms-bind-entry"></select>
+  </div>
+</div>
+HTML;
+    }
+
+    /** @param list<array<string, mixed>> $rows */
+    private function findById(array $rows, int $id): ?array
+    {
+        foreach ($rows as $row) {
+            if ((int) ($row['id'] ?? 0) === $id) {
+                return $row;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $posts
+     * @return list<array<string, mixed>>
+     */
+    private function sortedPosts(array $posts): array
+    {
+        usort($posts, static function (array $a, array $b): int {
+            $ad = (string) ($a['published_at'] ?? $a['updated_at'] ?? '');
+            $bd = (string) ($b['published_at'] ?? $b['updated_at'] ?? '');
+            if ($ad === $bd) {
+                return ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0));
+            }
+            return $bd <=> $ad;
+        });
+        return $posts;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $posts
+     * @return list<array<string, mixed>>
+     */
+    private function publishedPosts(array $posts): array
+    {
+        $published = [];
+        foreach ($this->sortedPosts($posts) as $post) {
+            if (($post['status'] ?? '') === 'published') {
+                $published[] = $post;
+            }
+        }
+        return $published;
+    }
+
+    private function lastmod(mixed $value): string
+    {
+        $text = substr(trim((string) $value), 0, 10);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $text)) {
+            return $text;
+        }
+        return date('Y-m-d');
+    }
+
+    /** @return array{ok: false, error: string} */
+    private function fail(string $message): array
+    {
+        return ['ok' => false, 'error' => $message];
+    }
+}
