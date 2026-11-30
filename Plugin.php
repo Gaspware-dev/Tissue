@@ -255,9 +255,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         });
 
         $api->route('POST', 'posts/publish', function () use ($api): array {
-            $posts = $this->publishedPosts((new CmsStore($api))->posts());
             $this->publishStatic($api);
             $this->writeSitemap($api);
+            $posts = $this->publishedPosts((new CmsStore($api))->posts());
             $api->audit('publish', count($posts) . ' posts');
             $written = [];
             foreach ($posts as $post) {
@@ -278,7 +278,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
         $api->route('POST', 'markdown', function (array $body) use ($api): array {
             $html = $api->cleanHtml(CmsMarkdown::toHtml((string) ($body['markdown'] ?? '')));
-            return ['html' => $html];
+            return ['html' => $this->studioImages($api, $html)];
         });
 
         $api->route('GET', 'sources', function (array $body, array $query) use ($api): array {
@@ -463,9 +463,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         if (($status === 'published' || $preview) && $publishedAt === '') {
             $publishedAt = $now;
         }
-        // The file name is fixed the first time a post is published, so its URL never moves.
+        // The file name is fixed the first time a post goes live, so its URL never moves.
+        // A scheduled post gets its name when its time comes (see assignFiles).
         $file = trim((string) ($previous['file'] ?? ''));
-        if ($file === '' && ($status === 'published' || $preview)) {
+        $live = $status === 'published' && !CmsPublish::isScheduled(['published_at' => $publishedAt]);
+        if ($file === '' && ($live || $preview)) {
             $taken = [];
             foreach ($posts as $post) {
                 if ((int) ($post['id'] ?? 0) !== $id && CmsPublish::postFile($post) !== '') {
@@ -822,6 +824,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->warnings = [];
         $this->scanned = null;
         $this->ensureTemplate($api);
+        $this->assignFiles($api);
         $posts = $this->publishedPosts((new CmsStore($api))->posts());
         $this->rememberWritten($api, $posts);
         $written = [];
@@ -877,6 +880,32 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
         $this->retireStale($api, $written);
         $this->refreshNextDue($api);
+    }
+
+    /** Give each live post without a file name one, from its title and date. */
+    private function assignFiles(PluginApi $api): void
+    {
+        $store = new CmsStore($api);
+        $posts = $store->posts();
+        $live = array_map('intval', array_column($this->publishedPosts($posts), 'id'));
+        $taken = [];
+        foreach ($posts as $post) {
+            if (trim((string) ($post['file'] ?? '')) !== '') {
+                $taken[] = (string) $post['file'];
+            }
+        }
+        $changed = false;
+        foreach ($posts as &$post) {
+            if (in_array((int) ($post['id'] ?? 0), $live, true) && trim((string) ($post['file'] ?? '')) === '') {
+                $post['file'] = CmsPublish::newPostFile((string) ($post['title'] ?? ''), (string) ($post['published_at'] ?? ''), $taken);
+                $taken[] = $post['file'];
+                $changed = true;
+            }
+        }
+        unset($post);
+        if ($changed) {
+            $store->savePosts($posts);
+        }
     }
 
     /**
@@ -1547,7 +1576,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 $spec['page'] = $this->indexPage($api);
                 $spec['content'] = CmsPublish::usesContentSlot($code['html']) ? CmsPublish::indexSection($this->withHrefs($api, $posts)) : '';
             }
-            return $api->compileDocument($spec);
+            return self::fixPreviewMedia($api->compileDocument($spec));
         } finally {
             $this->previewDesign = null;
             $this->previewPosts = null;
@@ -1570,16 +1599,47 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->previewDesign = CmsDesign::clean($api->option('design', []));
         $this->previewPost = $post;
         try {
-            return $api->compileDocument([
+            return self::fixPreviewMedia($api->compileDocument([
                 'template' => $code,
                 'preview' => true,
                 'page' => $this->postPage($api, $post),
                 'content' => CmsPublish::usesContentSlot($code['html']) ? CmsPublish::article($post) : '',
-            ]);
+            ]));
         } finally {
             $this->previewDesign = null;
             $this->previewPost = null;
         }
+    }
+
+    /**
+     * Body HTML for the Markdown preview in the post form: library images (stored by their
+     * public uploads/ path) point at the studio so they show before anything is published.
+     */
+    private function studioImages(PluginApi $api, string $html): string
+    {
+        if (!str_contains($html, '<img')) {
+            return $html;
+        }
+        $compiled = $api->compileDocument([
+            'template' => ['html' => '<!DOCTYPE html><html><head><title>preview</title></head><body><div data-cms-md>{{slot:content}}<div data-cms-md-end></div></div></body></html>'],
+            'page' => ['title' => 'preview', 'slug' => 'cms-markdown', 'header_mode' => 'none', 'footer_mode' => 'none'],
+            'content' => $html,
+            'preview' => true,
+        ]);
+        if (!preg_match('#<div data-cms-md>(.*)<div data-cms-md-end></div>#s', self::fixPreviewMedia($compiled), $m)) {
+            return $html;
+        }
+        return $m[1];
+    }
+
+    /**
+     * In preview, Sneeze rewrites a media reference to its studio URL and then rewrites the
+     * shorter forms of that URL again, so the origin repeats ("http://hhttp://h/http://h/api/…").
+     * Collapse the repeats so preview images load. Published output does not go through this.
+     */
+    public static function fixPreviewMedia(string $html): string
+    {
+        return (string) preg_replace('#(https?://[^/\s"\'<>]+)(?:/?\1)+(?=/)#', '$1', $html);
     }
 
     /** @return array<string, mixed>|null */
@@ -1708,7 +1768,7 @@ CSS,
           <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
         </div>
-        <p class="muted">Markdown posts. Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
+        <p class="muted">Markdown posts. Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
         <ul class="events-list" id="cms-post-list"></ul>
         <div class="cms-found" id="cms-found" hidden>
           <h4>Other files in posts/</h4>
@@ -1723,21 +1783,33 @@ CSS,
         <div class="contact-form__field"><label for="cms-post-status">Status</label>
           <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
         </div>
-        <div class="contact-form__field"><label for="cms-post-markdown">Body (Markdown)</label><textarea id="cms-post-markdown" rows="14"></textarea></div>
+        <div class="contact-form__field"><label for="cms-post-markdown">Body (Markdown)</label>
+          <div class="cms-md-tools">
+            <button type="button" class="btn btn--ghost btn--sm" id="cms-insert-image">Insert image</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="cms-upload-image">Upload image</button>
+            <input type="file" id="cms-upload-image-file" accept="image/*" multiple hidden>
+            <span class="muted">or drop or paste images into the text</span>
+          </div>
+          <textarea id="cms-post-markdown" rows="14"></textarea>
+        </div>
         <div class="contact-form__field"><label>Markdown preview</label><div class="cms-md-preview prose" id="cms-post-preview"></div></div>
         <div class="contact-form__field"><label for="cms-post-excerpt">Excerpt</label><textarea id="cms-post-excerpt" rows="3"></textarea></div>
         <div class="contact-form__field"><label for="cms-post-featured">Featured image</label>
-          <div class="cms-image-field"><input type="text" id="cms-post-featured" placeholder="uploads/…"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button></div>
+          <div class="cms-image-field"><input type="text" id="cms-post-featured" placeholder="uploads/…"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button><button type="button" class="btn btn--ghost btn--sm" id="cms-upload-featured">Upload</button><input type="file" id="cms-upload-featured-file" accept="image/*" hidden></div>
         </div>
         <div class="contact-form__field"><label for="cms-post-author-name">Author name</label><input type="text" id="cms-post-author-name"></div>
         <div class="contact-form__field"><label for="cms-post-author-url">Author URL</label><input type="url" id="cms-post-author-url"></div>
         <div class="contact-form__field"><label for="cms-post-categories">Categories (comma-separated)</label><input type="text" id="cms-post-categories" placeholder="news, product"></div>
         <div class="contact-form__field"><label for="cms-post-tags">Tags (comma-separated)</label><input type="text" id="cms-post-tags" placeholder="launch, seo"></div>
-        <div class="contact-form__field"><label for="cms-post-published-at">Published at</label><input type="text" id="cms-post-published-at" placeholder="YYYY-MM-DD HH:MM:SS"></div>
+        <div class="contact-form__field"><label for="cms-post-published-at">Publish date</label><input type="datetime-local" id="cms-post-published-at">
+          <small class="muted" id="cms-post-schedule-note">Leave empty to use the time you publish. Pick a future time to schedule the post.</small>
+        </div>
         <h3>SEO</h3>
         <div class="contact-form__field"><label for="cms-post-seo-title">SEO title</label><input type="text" id="cms-post-seo-title"></div>
         <div class="contact-form__field"><label for="cms-post-seo-description">Meta description</label><textarea id="cms-post-seo-description" rows="3"></textarea></div>
-        <div class="contact-form__field"><label for="cms-post-og-image">Open Graph image</label><input type="text" id="cms-post-og-image" placeholder="Defaults to featured image"></div>
+        <div class="contact-form__field"><label for="cms-post-og-image">Open Graph image</label>
+          <div class="cms-image-field"><input type="text" id="cms-post-og-image" placeholder="Defaults to featured image"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-og">Library</button></div>
+        </div>
         <div class="contact-form__field"><label for="cms-post-canonical">Canonical URL</label><input type="url" id="cms-post-canonical" placeholder="Auto from site path if blank"></div>
         <div class="contact-form__field"><label for="cms-post-robots">Robots</label>
           <select id="cms-post-robots">
@@ -1748,6 +1820,7 @@ CSS,
         </div>
         <div class="contact-form__actions">
           <button type="submit" class="btn btn--primary">Save post</button>
+          <button type="button" class="btn btn--ghost" id="cms-preview-post">Preview</button>
           <button type="button" class="btn btn--ghost" id="cms-delete-post">Delete</button>
         </div>
       </form>
@@ -1820,6 +1893,12 @@ CSS,
     <h3>Cached entries</h3>
     <pre class="cms-entries" id="cms-entries">No source selected.</pre>
   </section>
+  <div id="cms-post-preview-modal" class="cms-media cms-preview" hidden>
+    <div class="cms-media__panel cms-preview__panel">
+      <div class="cms-media__bar"><strong>Preview</strong><span class="muted" id="cms-preview-note">How the post will look on the site. Nothing is saved or published.</span><button type="button" class="btn btn--ghost btn--sm" id="cms-preview-close">Close</button></div>
+      <iframe id="cms-preview-frame" title="Post preview" sandbox="allow-same-origin allow-scripts"></iframe>
+    </div>
+  </div>
   <div id="cms-media" class="cms-media" hidden>
     <div class="cms-media__panel">
       <div class="cms-media__bar"><strong>Media</strong><button type="button" class="btn btn--ghost btn--sm" id="cms-media-close">Close</button></div>

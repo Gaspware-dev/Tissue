@@ -247,9 +247,9 @@ $future = date('Y-m-d H:i:s', time() + 3600);
 $r = $call('POST', 'posts', ['title' => 'Later', 'status' => 'published', 'body_markdown' => 'Soon', 'published_at' => str_replace(' ', 'T', substr($future, 0, 16))]);
 $laterId = (int) $r['post']['id'];
 ok(($r['post']['scheduled'] ?? false) === true && $r['post']['published_at'] === substr($future, 0, 16) . ':00', 'a future date schedules the post');
+ok(($r['post']['file'] ?? null) === null, 'a scheduled post gets its file name when it goes live');
 $call('POST', 'posts/publish');
-$laterFile = (string) $r['post']['file'];
-ok(!is_file("$site/posts/$laterFile.html") && !str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a scheduled post is not published early');
+ok(count(glob("$site/posts/later-*") ?: []) === 0 && !str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a scheduled post is not published early');
 ok((int) $api->option('next_due') === strtotime(substr($future, 0, 16) . ':00'), 'next due time remembered');
 $stored = $api->option('posts');
 foreach ($stored as &$row) { if ((int) $row['id'] === $laterId) { $row['published_at'] = date('Y-m-d H:i:s', time() - 60); } }
@@ -257,6 +257,9 @@ unset($row);
 $api->setOption('posts', $stored);
 $api->setOption('next_due', time() - 60);
 $call('GET', 'posts');
+$laterFile = '';
+foreach ($api->option('posts') as $row) { if ((int) $row['id'] === $laterId) { $laterFile = (string) ($row['file'] ?? ''); } }
+ok(str_starts_with($laterFile, 'later-' . date('Y-m-d')), 'file name uses the time it went live: ' . $laterFile);
 ok(is_file("$site/posts/$laterFile.html") && str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a due post is published when the CMS opens');
 ok((int) $api->option('next_due') === 0, 'nothing else is due');
 

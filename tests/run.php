@@ -451,6 +451,10 @@ check(CmsDesign::isPreviousDefault('post', CmsDesign::defaultTemplate('post')) =
 check(CmsDesign::isPreviousDefault('posts', ['html' => CmsLegacyTemplates::indexHtmlV1(), 'css' => CmsLegacyTemplates::indexCssV1(), 'js' => CmsLegacyTemplates::indexJsV1()]), '1.3 Posts template is recognised');
 check(!str_contains(CmsLegacyTemplates::postHtmlV1(), 'listing.') && !str_contains(CmsPublish::documentShell('<main></main>'), "feed.xml\">\n  \n"), 'frozen shell has no head extra');
 
+// Markdown images
+checkSame(CmsMarkdown::toHtml('![A cat](uploads/my_cat.jpg)'), '<p><img src="uploads/my_cat.jpg" alt="A cat" loading="lazy"></p>', 'markdown image');
+checkSame(CmsMarkdown::toHtml('[see_this](https://x.test/a_b) and _em_'), '<p><a href="https://x.test/a_b">see_this</a> and <em>em</em></p>', 'underscores inside words and urls stay');
+
 // Dates and reading time
 checkSame(CmsDesign::formatDate('2026-11-30 14:05:00', 'long'), '30 November 2026', 'long date');
 checkSame(CmsDesign::formatDate('2026-11-30 14:05:00', 'us', true), 'November 30, 2026 at 2:05 PM', 'US date with time');
