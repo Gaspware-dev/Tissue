@@ -391,6 +391,8 @@ function wireBind(sneeze) {
     rendering = true;
     const isList = isCmsList(block);
     const binding = block?.data?._cms || {};
+    // The Write tab already says when nothing is selected, so the panel only shows for a block.
+    root.hidden = !block;
     help.textContent = !block
       ? 'Select a block to bind it to the CMS.'
       : (isList

@@ -358,14 +358,44 @@ CSS;
     }
 
     /**
-     * @param list<array{loc: string, lastmod: string}> $urls
+     * Append CMS URLs to the sitemap.urls value. Entries already there stay, and a loc
+     * that is already listed is not added twice.
+     *
+     * @param list<mixed> $entries
+     * @param list<array{loc: string, lastmod: string}> $extra
+     * @return list<mixed>
+     */
+    public static function mergeSitemapUrls(array $entries, array $extra): array
+    {
+        $entries = array_values($entries);
+        $seen = [];
+        foreach ($entries as $entry) {
+            if (is_array($entry) && is_string($entry['loc'] ?? null)) {
+                $seen[$entry['loc']] = true;
+            }
+        }
+        foreach ($extra as $url) {
+            if (isset($seen[$url['loc']])) {
+                continue;
+            }
+            $seen[$url['loc']] = true;
+            $entries[] = $url;
+        }
+        return $entries;
+    }
+
+    /**
+     * @param list<mixed> $urls
      */
     public static function sitemapXml(array $urls): string
     {
         $body = '';
         foreach ($urls as $url) {
-            $loc = self::esc((string) $url['loc']);
-            $last = self::esc(substr((string) $url['lastmod'], 0, 10));
+            if (!is_array($url) || !is_string($url['loc'] ?? null) || $url['loc'] === '') {
+                continue;
+            }
+            $loc = self::esc($url['loc']);
+            $last = self::esc(substr(is_scalar($url['lastmod'] ?? null) ? (string) $url['lastmod'] : '', 0, 10));
             $body .= "<url><loc>{$loc}</loc><lastmod>{$last}</lastmod></url>\n";
         }
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

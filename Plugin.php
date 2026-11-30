@@ -32,6 +32,14 @@ class CmsPlugin implements SneezePlugin
             return $this->augmentCompileContext($api, $value);
         });
 
+        $api->filter('sitemap.urls', function (mixed $value, array $context) use ($api): mixed {
+            unset($context);
+            if (!is_array($value)) {
+                return $value;
+            }
+            return CmsPublish::mergeSitemapUrls($value, $this->postSitemapUrls($api));
+        });
+
         $api->on('publish.finished', function (array $context) use ($api): void {
             $scope = (string) ($context['scope'] ?? '');
             if ($scope === 'all' || $scope === 'page') {
@@ -45,8 +53,10 @@ class CmsPlugin implements SneezePlugin
             'html' => $this->workspaceHtml(),
             'script' => 'assets/cms.js',
             'style' => 'assets/cms.css',
+            'section' => 'content',
+            'order' => 10,
         ]);
-        $api->sideTab([
+        $api->writePanel([
             'id' => 'bind',
             'label' => 'CMS',
             'html' => $this->bindHtml(),
@@ -80,6 +90,7 @@ class CmsPlugin implements SneezePlugin
         $api->route('POST', 'posts/publish', function () use ($api): array {
             $posts = $this->publishedPosts((new CmsStore($api))->posts());
             $this->publishStatic($api);
+            $this->writeSitemap($api);
             $written = [];
             foreach ($posts as $post) {
                 $written[] = [
@@ -539,7 +550,26 @@ class CmsPlugin implements SneezePlugin
             'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($indexPosts) : '',
         ]));
         $api->writeSiteFile('feed.xml', $this->feed($api, $posts));
-        $api->writeSiteFile('sitemap.xml', $this->sitemap($api, $posts));
+    }
+
+    /**
+     * Rewrite sitemap.xml outside a host publish, the way core does: every page that is
+     * not archived, then the sitemap.urls filter (which adds the posts).
+     */
+    private function writeSitemap(PluginApi $api): void
+    {
+        $entries = [];
+        foreach ($api->pages() as $page) {
+            if (!is_array($page) || ($page['archived_at'] ?? null) !== null) {
+                continue;
+            }
+            $entries[] = [
+                'loc' => $api->publicPath($api->pagePath((string) ($page['slug'] ?? ''))),
+                'lastmod' => $this->lastmod($page['updated_at'] ?? ''),
+            ];
+        }
+        $filtered = $api->apply('sitemap.urls', $entries, ['scope' => 'all']);
+        $api->writeSiteFile('sitemap.xml', CmsPublish::sitemapXml(is_array($filtered) ? $filtered : $entries));
     }
 
     /**
@@ -603,31 +633,23 @@ class CmsPlugin implements SneezePlugin
     }
 
     /**
-     * @param list<array<string, mixed>> $posts
+     * Sitemap entries for posts/index.html and every published post.
+     *
+     * @return list<array{loc: string, lastmod: string}>
      */
-    private function sitemap(PluginApi $api, array $posts): string
+    private function postSitemapUrls(PluginApi $api): array
     {
-        $urls = [];
-        foreach ($api->pages() as $page) {
-            if (!is_array($page)) {
-                continue;
-            }
-            $urls[] = [
-                'loc' => $api->publicPath($api->pagePath((string) ($page['slug'] ?? ''))),
-                'lastmod' => $this->lastmod($page['updated_at'] ?? ''),
-            ];
-        }
-        $urls[] = [
+        $urls = [[
             'loc' => $api->publicPath('posts/index.html'),
             'lastmod' => date('Y-m-d'),
-        ];
-        foreach ($posts as $post) {
+        ]];
+        foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
             $urls[] = [
                 'loc' => $api->publicPath('posts/' . $post['slug'] . '.html'),
                 'lastmod' => $this->lastmod($post['updated_at'] ?? $post['published_at'] ?? ''),
             ];
         }
-        return CmsPublish::sitemapXml($urls);
+        return $urls;
     }
 
     /** @param array<string, mixed> $post */

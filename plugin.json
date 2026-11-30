@@ -1,7 +1,7 @@
 {
   "id": "cms",
   "name": "CMS",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "description": "Markdown posts, a remote JSON cache, and static publish to posts/, feed.xml, and sitemap.xml",
   "entry": "Plugin.php",

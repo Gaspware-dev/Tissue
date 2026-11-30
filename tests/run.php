@@ -356,6 +356,29 @@ check(str_contains($sitemap, '<loc>https://example.com/posts/a-b.html</loc><last
 check(str_contains($sitemap, '<loc>https://example.com/posts/two.html</loc><lastmod>2024-02-03</lastmod>'), 'sitemap second post');
 check(str_contains(CmsPublish::sitemapXml([['loc' => 'https://example.com/a?b=1&c=2', 'lastmod' => '2024-01-01']]), 'a?b=1&amp;c=2'), 'sitemap escapes locs');
 
+checkSame(
+    substr_count(CmsPublish::sitemapXml([null, ['loc' => ''], ['lastmod' => '2024-01-01'], ['loc' => 'https://example.com/ok.html']]), '<url>'),
+    1,
+    'sitemap skips entries without a loc'
+);
+
+$merged = CmsPublish::mergeSitemapUrls(
+    [
+        ['loc' => 'https://example.com/index.html', 'lastmod' => '2024-05-01'],
+        ['loc' => 'https://example.com/posts/two.html', 'lastmod' => '2024-01-01'],
+    ],
+    [
+        ['loc' => 'https://example.com/posts/index.html', 'lastmod' => '2024-05-02'],
+        ['loc' => 'https://example.com/posts/two.html', 'lastmod' => '2024-02-03'],
+        ['loc' => 'https://example.com/posts/a-b.html', 'lastmod' => '2024-01-03'],
+    ]
+);
+checkSame(count($merged), 4, 'sitemap.urls merge appends posts once');
+checkSame($merged[0]['loc'], 'https://example.com/index.html', 'sitemap.urls merge keeps host pages first');
+checkSame($merged[1]['lastmod'], '2024-01-01', 'sitemap.urls merge keeps an existing entry for the same loc');
+checkSame($merged[3]['loc'], 'https://example.com/posts/a-b.html', 'sitemap.urls merge appends new posts in order');
+checkSame(count(CmsPublish::mergeSitemapUrls([], [])), 0, 'sitemap.urls merge of nothing is empty');
+
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");
     exit(1);
