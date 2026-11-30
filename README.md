@@ -1,6 +1,6 @@
 # CMS
 
-A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `feed.xml`, and `sitemap.xml`. It targets the Sneeze v2.0.0-rc.1 plugin API (manifest `api: 1`, see [Plugin-API: V2.0.0-RC1](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API:-V2.0.0-RC1)) and talks to the host only through `PluginApi`.
+A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, `feed.xml`, and `sitemap.xml`. It targets the Sneeze v2.0.0-rc.1 plugin API (manifest `api: 1`, see [Plugin-API: V2.0.0-RC1](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API:-V2.0.0-RC1)) and talks to the host only through `PluginApi`.
 
 ## Install
 
@@ -14,13 +14,25 @@ The plugin needs PHP 8.2 or newer and Sneeze 2.0.0-rc.1 or newer. It has no Comp
 
 Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, Markdown body, excerpt, featured image, author, categories, tags, publish time, and SEO fields. Saving turns the Markdown into HTML and stores the post in this plugin’s options.
 
-The Library has two templates, Post and Posts. Post is the layout for every `posts/{slug}.html` file. Posts is the layout for `posts/index.html`. Edit a template, then publish, and every published file of that kind is rewritten from it.
+### Files
 
-Publish posts writes one `posts/{slug}.html` file for each published post, then `posts/index.html` and `feed.xml`, then rewrites `sitemap.xml`. Publishing the whole site or a single page writes the same post files and feed.
+A post gets its file name the first time it is published: `posts/{title}-{YYYY-MM-DD-HHMM}.html`, from the title and the publish time, for example `posts/hello-world-2026-11-30-0937.html`. A number is added if that name is taken. The name never changes after that, so renaming a post or changing its slug keeps its URL. Posts published before version 1.1.0 keep their old `posts/{slug}.html` name.
 
-The plugin does not own `sitemap.xml`. It adds `posts/index.html` and every published post to the host sitemap through the `sitemap.urls` filter, so every sitemap Sneeze writes (publish, publish all, archive, delete, rollback) keeps the posts, and archived pages stay out.
+`posts.html` at the site root lists every published post. It is rendered with the full list at publish time, so it works without JavaScript and for search engines. Its script then loads `posts/index.json` and redraws the list from it, so the page always shows what the last publish wrote to `posts/`. `posts.html?tag=launch` and `posts.html?category=news` filter the list. The old `posts/index.html` is now a redirect to `posts.html`. If a Sneeze page with slug `posts` exists, that page keeps `posts.html` and the CMS does not overwrite it.
 
-Drafts stay out of the built-in cache and out of the static files. Renaming or deleting a post leaves the previous HTML file in place.
+Everything the plugin publishes is a plain static file: post HTML, `posts.html` with an inline script, `posts/index.json`, `feed.xml`, and images in the published asset folder (small images are inlined). Nothing calls the studio, so deleting the `sneeze/` folder leaves posts, the list, the feed, and the sitemap working.
+
+### Templates
+
+The Library has two templates, Post and Posts. Post is the layout for every post file. Posts is the layout for `posts.html`. Edit a template, then publish, and every published file of that kind is rewritten from it. In Posts, the element with `data-cms-posts="{{posts_json}}"` is the list the script redraws, and `<template data-cms-post-item>` is the shape of one item (`data-cms-field` is `title`, `image`, `date`, or `excerpt`). Remove either and the list stays as rendered at publish time. An unedited Posts template from an earlier version is upgraded automatically.
+
+### Publishing
+
+Publish posts writes every post file, then `posts/index.json`, `posts.html`, the `posts/index.html` redirect, and `feed.xml`, then rewrites `sitemap.xml`. Publishing the whole site or a single page writes the same files.
+
+The plugin does not own `sitemap.xml`. It adds `posts.html` and every published post to the host sitemap through the `sitemap.urls` filter, so every sitemap Sneeze writes (publish, publish all, archive, delete, rollback) keeps the posts, and archived pages stay out.
+
+Drafts stay out of the built-in cache and out of the static files. Deleting a post, or setting it back to draft, leaves its HTML file in place.
 
 ## Remote sources
 

@@ -304,6 +304,9 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'excerpt' => 'Short',
     'published_at' => '2024-01-02 03:04:05',
     'image' => 'uploads/a.jpg',
+    'author' => 'Ada',
+    'categories' => ['News'],
+    'tags' => ['launch'],
 ], 'index item fields');
 
 $json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
@@ -378,6 +381,35 @@ checkSame($merged[0]['loc'], 'https://example.com/index.html', 'sitemap.urls mer
 checkSame($merged[1]['lastmod'], '2024-01-01', 'sitemap.urls merge keeps an existing entry for the same loc');
 checkSame($merged[3]['loc'], 'https://example.com/posts/a-b.html', 'sitemap.urls merge appends new posts in order');
 checkSame(count(CmsPublish::mergeSitemapUrls([], [])), 0, 'sitemap.urls merge of nothing is empty');
+
+// Post file names
+checkSame(CmsPublish::newPostFile('Hello, World!', '2026-11-30 09:37:12', []), 'hello-world-2026-11-30-0937', 'new post file is title-datetime');
+checkSame(
+    CmsPublish::newPostFile('Hello World', '2026-11-30 09:37:00', ['hello-world-2026-11-30-0937', 'hello-world-2026-11-30-0937-2']),
+    'hello-world-2026-11-30-0937-3',
+    'new post file avoids names in use'
+);
+check((bool) preg_match('/^post-\d{4}-\d{2}-\d{2}-\d{4}$/', CmsPublish::newPostFile('!!!', 'not a date', [])), 'new post file falls back to now and post');
+checkSame(CmsPublish::postFile(['slug' => 'old', 'file' => 'new-2026-01-01-1200']), 'new-2026-01-01-1200', 'stored file wins');
+checkSame(CmsPublish::postFile(['slug' => 'old']), 'old', 'posts without a file keep their slug');
+checkSame(CmsPublish::postPath(['slug' => 'old', 'file' => '']), 'posts/old.html', 'empty file keeps the slug path');
+checkSame(CmsPublish::entryPayload(['slug' => 'x', 'file' => 'x-2026-01-01-0000'])['url'], 'posts/x-2026-01-01-0000.html', 'entry url uses the file');
+
+// posts/index.json and posts.html
+$postsJson = json_decode(CmsPublish::postsJson([['title' => 'A', 'href' => '/posts/a.html']], '2026-11-30T09:00:00+00:00'), true);
+checkSame($postsJson['posts'][0]['href'], '/posts/a.html', 'posts json lists items');
+checkSame($postsJson['generated_at'], '2026-11-30T09:00:00+00:00', 'posts json has a timestamp');
+$redirect = CmsPublish::redirectHtml('/posts.html');
+check(str_contains($redirect, 'url=/posts.html') && str_contains($redirect, 'href="/posts.html"'), 'old index redirects to posts.html');
+check(str_contains(CmsPublish::indexTemplateHtml(), 'data-cms-posts="{{posts_json}}"'), 'Posts template points the list at the JSON');
+check(str_contains(CmsPublish::indexTemplateHtml(), '<template data-cms-post-item>'), 'Posts template has an item shape');
+check(!str_contains(CmsPublish::indexTemplateJs(), 'sneeze') && !str_contains(CmsPublish::indexTemplateJs(), 'api/'), 'posts.html script has no host calls');
+check(CmsPublish::legacyIndexTemplateHtml() !== CmsPublish::indexTemplateHtml(), 'legacy Posts template differs from the new one');
+checkSame(
+    CmsPublish::resolvedImages('<img src="a.jpg" data-cms-i="0"><img data-cms-i=1 src=data:image/png;base64,AA==><img src="x.jpg"><img data-cms-i="2" src="b.jpg?x=1&amp;y=2">'),
+    [0 => 'a.jpg', 1 => 'data:image/png;base64,AA==', 2 => 'b.jpg?x=1&y=2'],
+    'resolved images read back by index'
+);
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");
