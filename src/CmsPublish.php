@@ -110,6 +110,170 @@ class CmsPublish
     }
 
     /**
+     * Plain text for the Post template. body is raw HTML for {{{post.body}}}.
+     *
+     * @param array<string, mixed> $post
+     * @return array{
+     *   title: string,
+     *   excerpt: string,
+     *   body: string,
+     *   image: string,
+     *   author: string,
+     *   author_url: string,
+     *   categories: list<string>,
+     *   tags: list<string>,
+     *   published_at: string,
+     *   href: string
+     * }
+     */
+    public static function templatePost(array $post, string $href): array
+    {
+        return [
+            'title' => trim((string) ($post['title'] ?? '')),
+            'excerpt' => trim((string) ($post['excerpt'] ?? '')),
+            'body' => (string) ($post['body_html'] ?? ''),
+            'image' => trim((string) ($post['featured_image'] ?? '')),
+            'author' => trim((string) ($post['author_name'] ?? '')),
+            'author_url' => trim((string) ($post['author_url'] ?? '')),
+            'categories' => self::labels($post['categories'] ?? []),
+            'tags' => self::labels($post['tags'] ?? []),
+            'published_at' => trim((string) ($post['published_at'] ?? '')),
+            'href' => $href,
+        ];
+    }
+
+    /**
+     * One row for {{#each posts}} on the Posts template.
+     *
+     * @param array<string, mixed> $post
+     * @return array{title: string, href: string, excerpt: string, published_at: string, image: string}
+     */
+    public static function indexItem(array $post, string $href): array
+    {
+        return [
+            'title' => trim((string) ($post['title'] ?? '')),
+            'href' => $href,
+            'excerpt' => trim((string) ($post['excerpt'] ?? '')),
+            'published_at' => trim((string) ($post['published_at'] ?? '')),
+            'image' => trim((string) ($post['featured_image'] ?? '')),
+        ];
+    }
+
+    public static function usesContentSlot(string $html): bool
+    {
+        return (bool) preg_match('/\{\{\s*slot:content\s*\}\}/', $html);
+    }
+
+    /** True when html is the original Post shell, ignoring the baked feed URL. */
+    public static function isLegacyPostShell(string $html): bool
+    {
+        $normalized = preg_replace(
+            '#(<link rel="alternate" type="application/rss\+xml" title="\{\{site\.title\}\} posts" href=")[^"]*(">)#',
+            '$1FEED$2',
+            $html,
+            1
+        );
+        return is_string($normalized) && $normalized === self::legacyPostShell('FEED');
+    }
+
+    public static function legacyPostShell(string $feedHref): string
+    {
+        return <<<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{page.seo_title}}</title>
+  <meta name="description" content="{{page.seo_description}}">
+  <meta name="robots" content="{{page.robots}}">
+  <link rel="canonical" href="{{page.canonical}}">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="{{page.seo_title}}">
+  <meta property="og:description" content="{{page.seo_description}}">
+  <meta property="og:url" content="{{page.canonical}}">
+  {{#if page.og_image}}<meta property="og:image" content="{{page.og_image}}">{{/if}}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{page.seo_title}}">
+  <meta name="twitter:description" content="{{page.seo_description}}">
+  {{#if page.og_image}}<meta name="twitter:image" content="{{page.og_image}}">{{/if}}
+  <link rel="alternate" type="application/rss+xml" title="{{site.title}} posts" href="{$feedHref}">
+  <script type="application/ld+json">{{{page.json_ld}}}</script>
+  <!-- sneeze:css -->
+</head>
+<body>
+  <!-- sneeze:header -->
+  <main class="site-main">
+    {{slot:content}}
+  </main>
+  <!-- sneeze:footer -->
+  <!-- sneeze:js -->
+</body>
+</html>
+HTML;
+    }
+
+    public static function postTemplateHtml(): string
+    {
+        return self::documentShell(<<<'HTML'
+    <article class="post-article wrap" itemscope itemtype="https://schema.org/BlogPosting">
+      <header class="post-article__header">
+        <h1 itemprop="headline">{{post.title}}</h1>
+        {{#if post.author}}<p class="post-article__meta">{{#if post.author_url}}<a href="{{post.author_url}}">{{post.author}}</a>{{/if}}{{#unless post.author_url}}{{post.author}}{{/unless}}{{#if post.published_at}} · <time datetime="{{post.published_at}}">{{post.published_at}}</time>{{/if}}</p>{{/if}}
+        {{#unless post.author}}{{#if post.published_at}}<p class="post-article__meta"><time datetime="{{post.published_at}}">{{post.published_at}}</time></p>{{/if}}{{/unless}}
+      </header>
+      {{#if post.image}}<figure class="post-article__hero"><img src="{{post.image}}" alt="" itemprop="image"></figure>{{/if}}
+      <div class="prose post-article__body" itemprop="articleBody">{{{post.body}}}</div>
+      {{#if post.categories}}<p class="post-article__tax">{{#each post.categories}}{{#if index}} · {{/if}}{{this}}{{/each}}{{#each post.tags}} · #{{this}}{{/each}}</p>{{/if}}
+      {{#unless post.categories}}{{#if post.tags}}<p class="post-article__tax">{{#each post.tags}}{{#if index}} · {{/if}}#{{this}}{{/each}}</p>{{/if}}{{/unless}}
+    </article>
+HTML);
+    }
+
+    public static function indexTemplateHtml(): string
+    {
+        return self::documentShell(<<<'HTML'
+    <section class="post-list wrap">
+      <h1>Posts</h1>
+      <div class="post-list__items">
+        {{#each posts}}
+        <article class="post-list__item">
+          {{#if image}}<a href="{{href}}"><img src="{{image}}" alt=""></a>{{/if}}
+          <h2><a href="{{href}}">{{title}}</a></h2>
+          {{#if published_at}}<p><time datetime="{{published_at}}">{{published_at}}</time></p>{{/if}}
+          {{#if excerpt}}<p>{{excerpt}}</p>{{/if}}
+        </article>
+        {{/each}}
+      </div>
+    </section>
+HTML);
+    }
+
+    public static function postTemplateCss(): string
+    {
+        return <<<'CSS'
+.post-article { padding: 2.5rem 0 3.5rem; }
+.post-article__header { max-width: 42rem; margin: 0 auto 1.75rem; }
+.post-article__meta { color: var(--color-muted); font-size: .92rem; margin: .75rem 0 0; }
+.post-article__hero { margin: 0 0 1.75rem; border-radius: var(--radius-md); overflow: hidden; }
+.post-article__hero img { width: 100%; display: block; }
+.post-article__body { max-width: 42rem; margin: 0 auto; }
+.post-article__tax { max-width: 42rem; margin: 2rem auto 0; color: var(--color-muted); font-size: .9rem; }
+CSS;
+    }
+
+    public static function indexTemplateCss(): string
+    {
+        return <<<'CSS'
+.post-list { padding: 2.5rem 0 3.5rem; }
+.post-list__item { padding: 1.25rem 0; border-bottom: 1px solid var(--color-border); }
+.post-list__item h2 { margin: 0 0 .35rem; font-size: 1.35rem; }
+.post-list__item p { margin: 0; color: var(--color-muted); }
+.post-list__item img { border-radius: var(--radius-md); margin-bottom: .75rem; max-height: 12rem; width: 100%; object-fit: cover; }
+CSS;
+    }
+
+    /**
      * @param array<string, mixed> $post
      */
     public static function postJsonLd(array $post, string $canonical, string $image, string $siteTitle): string
@@ -208,6 +372,60 @@ class CmsPublish
             . "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
             . $body
             . "</urlset>\n";
+    }
+
+    private static function documentShell(string $main): string
+    {
+        $main = rtrim($main);
+        return <<<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{page.seo_title}}</title>
+  <meta name="description" content="{{page.seo_description}}">
+  <meta name="robots" content="{{page.robots}}">
+  <link rel="canonical" href="{{page.canonical}}">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="{{page.seo_title}}">
+  <meta property="og:description" content="{{page.seo_description}}">
+  <meta property="og:url" content="{{page.canonical}}">
+  {{#if page.og_image}}<meta property="og:image" content="{{page.og_image}}">{{/if}}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{page.seo_title}}">
+  <meta name="twitter:description" content="{{page.seo_description}}">
+  {{#if page.og_image}}<meta name="twitter:image" content="{{page.og_image}}">{{/if}}
+  <link rel="alternate" type="application/rss+xml" title="{{site.title}} posts" href="{{site.web_base}}feed.xml">
+  <script type="application/ld+json">{{{page.json_ld}}}</script>
+  <!-- sneeze:css -->
+</head>
+<body>
+  <!-- sneeze:header -->
+  <main class="site-main">
+{$main}
+  </main>
+  <!-- sneeze:footer -->
+  <!-- sneeze:js -->
+</body>
+</html>
+HTML;
+    }
+
+    /** @return list<string> */
+    private static function labels(mixed $value): array
+    {
+        if (!is_array($value)) {
+            return [];
+        }
+        $out = [];
+        foreach ($value as $item) {
+            $item = trim((string) $item);
+            if ($item !== '') {
+                $out[] = $item;
+            }
+        }
+        return $out;
     }
 
     /** @param array<string, mixed> $data */

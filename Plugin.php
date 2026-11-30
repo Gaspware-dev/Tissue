@@ -24,12 +24,18 @@ class CmsPlugin implements SneezePlugin
             return CmsSync::overlay($value, (new CmsStore($api))->entries());
         });
 
+        $api->filter('compile.context', function (mixed $value, array $context) use ($api): mixed {
+            unset($context);
+            if (!is_array($value)) {
+                return $value;
+            }
+            return $this->augmentCompileContext($api, $value);
+        });
+
         $api->on('publish.finished', function (array $context) use ($api): void {
             $scope = (string) ($context['scope'] ?? '');
-            if ($scope === 'all') {
-                $this->publishStatic($api, true);
-            } elseif ($scope === 'page') {
-                $this->publishStatic($api, false);
+            if ($scope === 'all' || $scope === 'page') {
+                $this->publishStatic($api);
             }
         });
 
@@ -73,7 +79,7 @@ class CmsPlugin implements SneezePlugin
 
         $api->route('POST', 'posts/publish', function () use ($api): array {
             $posts = $this->publishedPosts((new CmsStore($api))->posts());
-            $this->publishStatic($api, true);
+            $this->publishStatic($api);
             $written = [];
             foreach ($posts as $post) {
                 $written[] = [
@@ -506,32 +512,68 @@ class CmsPlugin implements SneezePlugin
         return $out;
     }
 
-    private function publishStatic(PluginApi $api, bool $full): void
+    private function publishStatic(PluginApi $api): void
     {
+        $this->ensureTemplate($api);
         $posts = $this->publishedPosts((new CmsStore($api))->posts());
-        if ($full) {
-            $templateId = $this->postTemplateId($api);
-            foreach ($posts as $post) {
-                $api->writeSiteFile('posts/' . $post['slug'] . '.html', $api->compileDocument([
-                    'template_id' => $templateId,
-                    'page' => $this->postPage($api, $post),
-                    'content' => CmsPublish::article($post),
-                ]));
-            }
-            $indexPosts = [];
-            foreach ($posts as $post) {
-                $copy = $post;
-                $copy['href'] = $api->publicPath('posts/' . $post['slug'] . '.html');
-                $indexPosts[] = $copy;
-            }
-            $api->writeSiteFile('posts/index.html', $api->compileDocument([
-                'template_id' => $templateId,
-                'page' => $this->indexPage($api),
-                'content' => CmsPublish::indexSection($indexPosts),
+        $postTemplate = $this->templateBySlug($api, 'post');
+        $indexTemplate = $this->templateBySlug($api, 'posts');
+        $postMarkup = is_array($postTemplate) ? (string) ($postTemplate['html'] ?? '') : '';
+        $indexMarkup = is_array($indexTemplate) ? (string) ($indexTemplate['html'] ?? '') : '';
+        foreach ($posts as $post) {
+            $api->writeSiteFile('posts/' . $post['slug'] . '.html', $api->compileDocument([
+                'template_id' => is_array($postTemplate) ? (int) ($postTemplate['id'] ?? 0) : 0,
+                'page' => $this->postPage($api, $post),
+                'content' => CmsPublish::usesContentSlot($postMarkup) ? CmsPublish::article($post) : '',
             ]));
         }
+        $indexPosts = [];
+        foreach ($posts as $post) {
+            $copy = $post;
+            $copy['href'] = $api->publicPath('posts/' . $post['slug'] . '.html');
+            $indexPosts[] = $copy;
+        }
+        $api->writeSiteFile('posts/index.html', $api->compileDocument([
+            'template_id' => is_array($indexTemplate) ? (int) ($indexTemplate['id'] ?? 0) : 0,
+            'page' => $this->indexPage($api),
+            'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($indexPosts) : '',
+        ]));
         $api->writeSiteFile('feed.xml', $this->feed($api, $posts));
         $api->writeSiteFile('sitemap.xml', $this->sitemap($api, $posts));
+    }
+
+    /**
+     * Post fields for the Post template, and the list for the Posts template.
+     * Other documents are left alone.
+     *
+     * @param array<string, mixed> $value
+     * @return array<string, mixed>
+     */
+    private function augmentCompileContext(PluginApi $api, array $value): array
+    {
+        $page = is_array($value['page'] ?? null) ? $value['page'] : [];
+        $slug = (string) ($page['slug'] ?? '');
+        if (!str_starts_with($slug, 'posts/')) {
+            return $value;
+        }
+        $name = substr($slug, strlen('posts/'));
+        $posts = $this->publishedPosts((new CmsStore($api))->posts());
+        if ($name === 'index') {
+            $items = [];
+            foreach ($posts as $post) {
+                $items[] = CmsPublish::indexItem($post, $api->publicPath('posts/' . $post['slug'] . '.html'));
+            }
+            $value['posts'] = $items;
+            return $value;
+        }
+        foreach ($posts as $post) {
+            if ((string) ($post['slug'] ?? '') !== $name) {
+                continue;
+            }
+            $value['post'] = CmsPublish::templatePost($post, $api->publicPath('posts/' . $name . '.html'));
+            break;
+        }
+        return $value;
     }
 
     /**
@@ -632,32 +674,48 @@ class CmsPlugin implements SneezePlugin
         ];
     }
 
-    private function postTemplateId(PluginApi $api): int
-    {
-        $this->ensureTemplate($api);
-        foreach ($api->templates() as $tpl) {
-            if (($tpl['slug'] ?? '') === 'post') {
-                return (int) $tpl['id'];
-            }
-        }
-        return 0;
-    }
-
     private function ensureTemplate(PluginApi $api): void
     {
+        $post = $this->templateBySlug($api, 'post');
+        if ($post === null) {
+            $api->saveTemplate([
+                'name' => 'Post',
+                'slug' => 'post',
+                'html' => CmsPublish::postTemplateHtml(),
+                'css' => CmsPublish::postTemplateCss(),
+                'js' => '',
+            ]);
+        } elseif (CmsPublish::isLegacyPostShell((string) ($post['html'] ?? ''))) {
+            $name = trim((string) ($post['name'] ?? ''));
+            $api->saveTemplate([
+                'id' => (int) $post['id'],
+                'name' => $name !== '' ? $name : 'Post',
+                'slug' => 'post',
+                'html' => CmsPublish::postTemplateHtml(),
+                'css' => CmsPublish::postTemplateCss(),
+                'js' => (string) ($post['js'] ?? ''),
+            ]);
+        }
+        if ($this->templateBySlug($api, 'posts') === null) {
+            $api->saveTemplate([
+                'name' => 'Posts',
+                'slug' => 'posts',
+                'html' => CmsPublish::indexTemplateHtml(),
+                'css' => CmsPublish::indexTemplateCss(),
+                'js' => '',
+            ]);
+        }
+    }
+
+    /** @return array<string, mixed>|null */
+    private function templateBySlug(PluginApi $api, string $slug): ?array
+    {
         foreach ($api->templates() as $tpl) {
-            if (($tpl['slug'] ?? '') === 'post') {
-                return;
+            if (($tpl['slug'] ?? '') === $slug) {
+                return $tpl;
             }
         }
-        $feed = htmlspecialchars($api->publicPath('feed.xml'), ENT_QUOTES, 'UTF-8');
-        $api->saveTemplate([
-            'name' => 'Post',
-            'slug' => 'post',
-            'html' => $this->postTemplateHtml($feed),
-            'css' => $this->postTemplateCss(),
-            'js' => '',
-        ]);
+        return null;
     }
 
     private function ensureBlockTypes(PluginApi $api): void
@@ -676,60 +734,6 @@ class CmsPlugin implements SneezePlugin
             $api->saveBlockType($def);
             $existing[] = $slug;
         }
-    }
-
-    private function postTemplateHtml(string $feedHref): string
-    {
-        return <<<HTML
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{page.seo_title}}</title>
-  <meta name="description" content="{{page.seo_description}}">
-  <meta name="robots" content="{{page.robots}}">
-  <link rel="canonical" href="{{page.canonical}}">
-  <meta property="og:type" content="article">
-  <meta property="og:title" content="{{page.seo_title}}">
-  <meta property="og:description" content="{{page.seo_description}}">
-  <meta property="og:url" content="{{page.canonical}}">
-  {{#if page.og_image}}<meta property="og:image" content="{{page.og_image}}">{{/if}}
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="{{page.seo_title}}">
-  <meta name="twitter:description" content="{{page.seo_description}}">
-  {{#if page.og_image}}<meta name="twitter:image" content="{{page.og_image}}">{{/if}}
-  <link rel="alternate" type="application/rss+xml" title="{{site.title}} posts" href="{$feedHref}">
-  <script type="application/ld+json">{{{page.json_ld}}}</script>
-  <!-- sneeze:css -->
-</head>
-<body>
-  <!-- sneeze:header -->
-  <main class="site-main">
-    {{slot:content}}
-  </main>
-  <!-- sneeze:footer -->
-  <!-- sneeze:js -->
-</body>
-</html>
-HTML;
-    }
-
-    private function postTemplateCss(): string
-    {
-        return <<<'CSS'
-.post-article { padding: 2.5rem 0 3.5rem; }
-.post-article__header { max-width: 42rem; margin: 0 auto 1.75rem; }
-.post-article__meta { color: var(--color-muted); font-size: .92rem; margin: .75rem 0 0; }
-.post-article__hero { margin: 0 0 1.75rem; border-radius: var(--radius-md); overflow: hidden; }
-.post-article__hero img { width: 100%; display: block; }
-.post-article__body { max-width: 42rem; margin: 0 auto; }
-.post-article__tax { max-width: 42rem; margin: 2rem auto 0; color: var(--color-muted); font-size: .9rem; }
-.post-list { padding: 2.5rem 0 3.5rem; }
-.post-list__item { padding: 1.25rem 0; border-bottom: 1px solid var(--color-border); }
-.post-list__item h2 { margin: 0 0 .35rem; font-size: 1.35rem; }
-.post-list__item p { margin: 0; color: var(--color-muted); }
-CSS;
     }
 
     /** @return list<array<string, mixed>> */
@@ -828,7 +832,7 @@ CSS,
           <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
         </div>
-        <p class="muted">Markdown posts. Publishing writes static HTML under posts/, plus feed.xml and sitemap.xml.</p>
+        <p class="muted">Markdown posts. Edit the Post and Posts templates in the Library, then publish. Publishing rewrites every file under posts/, plus feed.xml and sitemap.xml.</p>
         <ul class="events-list" id="cms-post-list"></ul>
       </div>
       <form id="cms-post-form" class="meta-form">

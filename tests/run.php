@@ -230,6 +230,82 @@ $index = CmsPublish::indexSection([
 check(str_contains($index, 'href="/posts/a-b.html"'), 'index uses the public href');
 check(str_contains($index, 'A &amp; B'), 'index escapes the title');
 
+$postTpl = CmsPublish::postTemplateHtml();
+$indexTpl = CmsPublish::indexTemplateHtml();
+check(str_contains($postTpl, '{{post.title}}'), 'post template prints the title');
+check(str_contains($postTpl, '{{{post.body}}}'), 'post template prints the raw body');
+check(str_contains($postTpl, '{{#if post.image}}'), 'post template gates the image');
+check(str_contains($postTpl, '{{#each post.categories}}'), 'post template lists categories');
+check(str_contains($postTpl, '{{#each post.tags}}'), 'post template lists tags');
+check(str_contains($postTpl, 'href="{{site.web_base}}feed.xml"'), 'post template feed link follows the site');
+check(!str_contains($postTpl, '{{slot:content}}'), 'post template has no content slot');
+check(!preg_match('#href="https?://#', $postTpl), 'post template has no baked feed url');
+checkSame(substr_count($postTpl, '{{#if '), substr_count($postTpl, '{{/if}}'), 'post template if tags balance');
+checkSame(substr_count($postTpl, '{{#unless '), substr_count($postTpl, '{{/unless}}'), 'post template unless tags balance');
+checkSame(substr_count($postTpl, '{{#each '), substr_count($postTpl, '{{/each}}'), 'post template each tags balance');
+check(str_contains($indexTpl, '{{#each posts}}'), 'index template lists posts');
+check(str_contains($indexTpl, '{{href}}'), 'index template uses the item href');
+check(str_contains($indexTpl, '{{title}}'), 'index template uses the item title');
+check(str_contains($indexTpl, '{{excerpt}}'), 'index template uses the item excerpt');
+check(str_contains($indexTpl, '{{published_at}}'), 'index template uses the item date');
+check(str_contains($indexTpl, '{{image}}'), 'index template uses the item image');
+check(str_contains($indexTpl, 'href="{{site.web_base}}feed.xml"'), 'index template feed link follows the site');
+check(!str_contains($indexTpl, '{{slot:content}}'), 'index template has no content slot');
+checkSame(substr_count($indexTpl, '{{#if '), substr_count($indexTpl, '{{/if}}'), 'index template if tags balance');
+checkSame(substr_count($indexTpl, '{{#each '), substr_count($indexTpl, '{{/each}}'), 'index template each tags balance');
+check(str_contains(CmsPublish::postTemplateCss(), '.post-article'), 'post css covers the article');
+check(!str_contains(CmsPublish::postTemplateCss(), '.post-list'), 'post css omits the index');
+check(str_contains(CmsPublish::indexTemplateCss(), '.post-list'), 'index css covers the list');
+check(!str_contains(CmsPublish::indexTemplateCss(), '.post-article'), 'index css omits the article');
+
+$legacy = CmsPublish::legacyPostShell('https://example.com/feed.xml');
+check(CmsPublish::isLegacyPostShell($legacy), 'legacy shell matches');
+check(CmsPublish::isLegacyPostShell(CmsPublish::legacyPostShell('/blog/feed.xml')), 'legacy shell ignores the feed href');
+check(CmsPublish::isLegacyPostShell(CmsPublish::legacyPostShell('feed.xml?a=1&amp;b=2')), 'legacy shell ignores an escaped feed href');
+check(!CmsPublish::isLegacyPostShell(str_replace('{{slot:content}}', '<p>Edited</p>', $legacy)), 'edited shell is not legacy');
+check(!CmsPublish::isLegacyPostShell($postTpl), 'field template is not legacy');
+check(!CmsPublish::isLegacyPostShell(''), 'blank html is not legacy');
+check(CmsPublish::usesContentSlot($legacy), 'legacy shell keeps the content slot');
+check(CmsPublish::usesContentSlot('{{ slot:content }}'), 'content slot allows spaces');
+check(!CmsPublish::usesContentSlot($postTpl), 'field template does not use the content slot');
+check(!CmsPublish::usesContentSlot($indexTpl), 'index template does not use the content slot');
+
+$fields = CmsPublish::templatePost($post, 'https://example.com/posts/a-b.html');
+checkSame($fields['title'], 'A & B', 'template title stays plain');
+checkSame($fields['body'], '<p>Body</p>', 'template body stays raw html');
+checkSame($fields['author'], 'Ada', 'template author');
+checkSame($fields['author_url'], 'https://example.com/ada', 'template author url');
+checkSame($fields['image'], 'uploads/a.jpg', 'template image');
+checkSame($fields['excerpt'], 'Short', 'template excerpt');
+checkSame($fields['categories'], ['News'], 'template categories');
+checkSame($fields['tags'], ['launch'], 'template tags');
+checkSame($fields['published_at'], '2024-01-02 03:04:05', 'template published at');
+checkSame($fields['href'], 'https://example.com/posts/a-b.html', 'template href');
+checkSame(CmsPublish::templatePost([
+    'title' => ' T ',
+    'categories' => [' News ', '', 'Notes'],
+    'tags' => 'launch',
+    'published_at' => null,
+], '/x'), [
+    'title' => 'T',
+    'excerpt' => '',
+    'body' => '',
+    'image' => '',
+    'author' => '',
+    'author_url' => '',
+    'categories' => ['News', 'Notes'],
+    'tags' => [],
+    'published_at' => '',
+    'href' => '/x',
+], 'template post defaults');
+checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
+    'title' => 'A & B',
+    'href' => '/posts/a-b.html',
+    'excerpt' => 'Short',
+    'published_at' => '2024-01-02 03:04:05',
+    'image' => 'uploads/a.jpg',
+], 'index item fields');
+
 $json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
 check(str_contains($json, '\u003c'), 'json-ld escapes tags');
 check(!str_contains($json, '<'), 'json-ld has no raw less-than');

@@ -14,9 +14,11 @@ The plugin needs PHP 8.2 or newer. It has no Composer dependencies.
 
 Editors and admins both get the CMS workspace. A post has a title, slug, status, Markdown body, excerpt, featured image, author, categories, tags, publish time, and SEO fields. Saving turns the Markdown into HTML and stores the post in this plugin’s options.
 
-Publish posts writes one `posts/{slug}.html` file for each published post, then `posts/index.html`, `feed.xml`, and `sitemap.xml`. Publishing the whole site does that same write. Publishing a single page rewrites only the feed and the sitemap, after the host has written its pages-only sitemap.
+The Library has two templates, Post and Posts. Post is the layout for every `posts/{slug}.html` file. Posts is the layout for `posts/index.html`. Edit a template, then publish, and every published file of that kind is rewritten from it.
 
-Drafts stay out of the built-in cache and out of the static files.
+Publish posts writes one `posts/{slug}.html` file for each published post, then `posts/index.html`, `feed.xml`, and `sitemap.xml`. Publishing the whole site does that same write. Publishing a single page does too, after the host has written its pages-only sitemap.
+
+Drafts stay out of the built-in cache and out of the static files. Renaming or deleting a post leaves the previous HTML file in place.
 
 ## Remote sources
 
