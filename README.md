@@ -22,9 +22,20 @@ A post gets its file name the first time it is published: `posts/{title}-{YYYY-M
 
 Everything the plugin publishes is a plain static file: post HTML, `posts.html` with an inline script, `posts/index.json`, `feed.xml`, and images in the published asset folder (small images are inlined). Nothing calls the studio, so deleting the `sneeze/` folder leaves posts, the list, the feed, and the sitemap working.
 
-### Templates
+### Designing post pages
 
-The Library has two templates, Post and Posts. Post is the layout for every post file. Posts is the layout for `posts.html`. Edit a template, then publish, and every published file of that kind is rewritten from it. In Posts, the element with `data-cms-posts="{{posts_json}}"` is the list the script redraws, and `<template data-cms-post-item>` is the shape of one item (`data-cms-field` is `title`, `image`, `date`, or `excerpt`). Remove either and the list stays as rendered at publish time. An unedited Posts template from an earlier version is upgraded automatically.
+Open the CMS workspace and choose **Post design** (admins only, like the Library). It has two pages to design: **Post page**, the layout of every post file, and **Post list**, which is `posts.html`.
+
+- **Layout options** cover the common changes without code. For a post page: text width, a link back to the list and its text, author and date, featured image, categories and tags. For the list: heading, intro text, a list, grid, or cards layout, and which of images, dates, authors, and excerpts to show.
+- **The preview** beside the options updates as you change them. Pick which published post to preview with, and switch between desktop and mobile width. With nothing published yet, it uses a sample post.
+- **Edit the template code** opens the HTML, CSS, and script of the same template, with a list of fields you can click to insert at the cursor (`{{post.title}}`, `{{{post.body}}}`, the `{{#each posts}}` loop, and so on). The preview follows your typing.
+- **Save** stores the options and any code changes. **Save and publish posts** also rewrites every post file and `posts.html`. **Reset this template to the default** brings back the built-in template.
+
+The options are read by the default templates through `{{cms.…}}` fields. If a template's code no longer uses them, the Design tab says so and the options do nothing until you reset it.
+
+The two templates are still ordinary Sneeze templates named Post and Posts, so they also appear in the Library. A template that still matches an earlier built-in default is upgraded automatically when the plugin updates. One you have edited is left alone.
+
+On `posts.html`, the script redraws the element with `data-cms-posts="{{posts_json}}"` from `posts/index.json`, using `<template data-cms-post-item>` as the shape of one item (`data-cms-field` is `title`, `image`, `date`, `author`, or `excerpt`). Remove either and the list stays as rendered at publish time.
 
 ### Publishing
 

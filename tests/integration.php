@@ -43,6 +43,7 @@ $api->setOption('posts', [[
 ]]);
 $api->setOption('next_post_id', 2);
 $api->saveTemplate(['name' => 'Posts', 'slug' => 'posts', 'html' => CmsPublish::legacyIndexTemplateHtml(), 'css' => '', 'js' => '']);
+$api->saveTemplate(['name' => 'My post layout', 'slug' => 'post', 'html' => CmsPublish::postTemplateHtmlV1(), 'css' => CmsPublish::postTemplateCssV1(), 'js' => '']);
 
 (new CmsPlugin())->boot($api);
 $c = $api->contributions();
@@ -53,7 +54,10 @@ $stored = $api->option('posts');
 ok(($stored[0]['file'] ?? '') === 'old-post', 'existing published post keeps its slug as file name');
 $tpl = null;
 foreach ($api->templates() as $t) { if ($t['slug'] === 'posts') { $tpl = $api->template((int) $t['id']); } }
-ok($tpl !== null && str_contains((string) $tpl['html'], 'data-cms-posts') && str_contains((string) $tpl['js'], 'fetch('), 'untouched Posts template upgraded');
+ok($tpl !== null && $tpl['html'] === CmsDesign::indexHtml() && $tpl['js'] === CmsDesign::indexJs(), 'untouched Posts template upgraded');
+$postTpl = null;
+foreach ($api->templates() as $t) { if ($t['slug'] === 'post') { $postTpl = $t; } }
+ok($postTpl !== null && $postTpl['html'] === CmsDesign::postHtml() && $postTpl['name'] === 'My post layout', 'untouched Post template upgraded, name kept');
 
 // Media: one large image (copied to the asset folder) and one small one (inlined).
 $big = imagecreatetruecolor(300, 300);
@@ -129,6 +133,40 @@ ok(substr_count($sm2, '<url>') === substr_count($sm, '<url>'), 'route sitemap ma
 $html = (string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html");
 ok(str_contains($html, 'Hello Renamed'), 'post html has title');
 ok(PluginHooks::errors() === [], 'no hook errors at end');
+
+// Design tab
+$state = $call('GET', 'design');
+ok($state['options'] === CmsDesign::defaults() && $state['templates']['post']['is_default'] && $state['templates']['posts']['uses_options'], 'design state starts at the defaults');
+ok(count($state['posts']) === 3 && $state['templates']['post']['fields'] !== [], 'design state lists posts and fields');
+$preview = $call('POST', 'design/preview', ['kind' => 'post', 'post_id' => $helloId, 'options' => ['post_show_back' => false] + CmsDesign::defaults()]);
+ok(str_contains($preview['html'], 'Hello Renamed') && !str_contains($preview['html'], 'class="post-article__back"'), 'post preview uses the chosen post and unsaved options');
+$preview = $call('POST', 'design/preview', ['kind' => 'posts', 'options' => ['list_layout' => 'cards', 'list_heading' => 'Writing'] + CmsDesign::defaults()]);
+ok(str_contains($preview['html'], 'post-list--cards') && str_contains($preview['html'], '<h1>Writing</h1>'), 'list preview uses unsaved options');
+ok(str_contains($preview['html'], 'data-cms-posts=""'), 'list preview does not load the live json');
+ok($api->option('design', null) === null, 'preview saves nothing');
+$code = CmsDesign::defaultTemplate('post');
+$preview = $call('POST', 'design/preview', ['kind' => 'post', 'html' => str_replace('<h1 itemprop="headline">', '<h1 class="draft-mark" itemprop="headline">', $code['html']), 'css' => $code['css'], 'js' => '']);
+ok(str_contains($preview['html'], 'draft-mark'), 'preview uses unsaved template code');
+
+$state = $call('POST', 'design/options', ['options' => ['list_layout' => 'grid', 'list_heading' => 'Writing', 'post_show_back' => false, 'post_back_label' => 'Back'] + CmsDesign::defaults()]);
+ok($state['options']['list_layout'] === 'grid', 'design options saved');
+$call('POST', 'posts/publish');
+$listing = (string) file_get_contents("$site/posts.html");
+ok(str_contains($listing, 'post-list--grid') && str_contains($listing, '<h1>Writing</h1>'), 'saved options reach posts.html');
+ok(!str_contains((string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html"), 'class="post-article__back"'), 'saved options reach post pages');
+$call('POST', 'design/options', ['options' => CmsDesign::defaults()]);
+$call('POST', 'posts/publish');
+ok(str_contains((string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html"), 'href="/posts.html">← All posts'), 'back link points at posts.html');
+
+$custom = str_replace('<article class="post-article', '<article data-custom="1" class="post-article', $code['html']);
+$state = $call('POST', 'design/template', ['kind' => 'post', 'html' => $custom, 'css' => $code['css'], 'js' => '']);
+ok($state['templates']['post']['html'] === $custom && !$state['templates']['post']['is_default'], 'template code saved from the Design tab');
+$state = $call('GET', 'design');
+ok($state['templates']['post']['html'] === $custom, 'an edited template is not upgraded');
+ok(($call('POST', 'design/template', ['kind' => 'post', 'html' => ' '])['ok'] ?? true) === false, 'empty template html is refused');
+$state = $call('POST', 'design/template', ['kind' => 'post', 'reset' => true]);
+ok($state['templates']['post']['is_default'], 'reset restores the default template');
+ok(PluginHooks::errors() === [], 'no hook errors after design');
 
 if (getenv('KEEP_SITE')) {
     echo "site: $site\n";
