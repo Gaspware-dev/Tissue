@@ -7,6 +7,7 @@ require_once __DIR__ . '/src/CmsStore.php';
 require_once __DIR__ . '/src/CmsSync.php';
 require_once __DIR__ . '/src/CmsPublish.php';
 require_once __DIR__ . '/src/CmsDesign.php';
+require_once __DIR__ . '/src/CmsScan.php';
 
 class CmsPlugin implements SneezePlugin
 {
@@ -180,6 +181,18 @@ class CmsPlugin implements SneezePlugin
             $this->saveKindTemplate($api, $kind, $code, $this->templateBySlug($api, $kind));
             return $this->designState($api);
         }, ['admin' => true]);
+
+        $api->route('GET', 'posts/files', function () use ($api): array {
+            $files = [];
+            foreach ($this->sortedPosts($this->scanPostFiles($api)) as $post) {
+                $files[] = [
+                    'file' => CmsPublish::postPath($post),
+                    'title' => (string) $post['title'],
+                    'published_at' => (string) $post['published_at'],
+                ];
+            }
+            return ['files' => $files];
+        });
 
         $api->route('GET', 'me', function () use ($api): array {
             $user = $api->user();
@@ -595,8 +608,10 @@ class CmsPlugin implements SneezePlugin
     private function publishStatic(PluginApi $api): void
     {
         $this->warnings = [];
+        $this->scanned = null;
         $this->ensureTemplate($api);
         $posts = $this->publishedPosts((new CmsStore($api))->posts());
+        $this->rememberWritten($api, $posts);
         $postTemplate = $this->templateBySlug($api, 'post');
         $indexTemplate = $this->templateBySlug($api, 'posts');
         $postMarkup = is_array($postTemplate) ? (string) ($postTemplate['html'] ?? '') : '';
@@ -609,13 +624,15 @@ class CmsPlugin implements SneezePlugin
             ]));
         }
 
-        $api->writeSiteFile(CmsPublish::JSON_PATH, CmsPublish::postsJson($this->jsonItems($api, $posts), date('c')));
+        // posts.html, the json, and the feed also list hand-made files found in posts/.
+        $listed = $this->listedPosts($api);
+        $api->writeSiteFile(CmsPublish::JSON_PATH, CmsPublish::postsJson($this->jsonItems($api, $listed), date('c')));
 
         if ($this->hostPageOwns($api, 'posts')) {
             $this->warnings[] = 'A page with slug "posts" already publishes posts.html, so the CMS left it alone.';
         } else {
             $indexPosts = [];
-            foreach ($posts as $post) {
+            foreach ($listed as $post) {
                 $copy = $post;
                 $copy['href'] = $api->publicPath(CmsPublish::postPath($post));
                 $indexPosts[] = $copy;
@@ -629,7 +646,109 @@ class CmsPlugin implements SneezePlugin
         if (!$this->hostPageOwns($api, 'posts/index')) {
             $api->writeSiteFile('posts/index.html', CmsPublish::redirectHtml($api->publicPath(CmsPublish::INDEX_PATH)));
         }
-        $api->writeSiteFile('feed.xml', $this->feed($api, $posts));
+        $api->writeSiteFile('feed.xml', $this->feed($api, $listed));
+    }
+
+    /** @var list<array<string, mixed>>|null Hand-made posts found in posts/ this request. */
+    private ?array $scanned = null;
+
+    /**
+     * CMS posts and hand-made files in posts/, newest first.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function listedPosts(PluginApi $api): array
+    {
+        return $this->sortedPosts(array_merge(
+            $this->publishedPosts((new CmsStore($api))->posts()),
+            $this->scanPostFiles($api)
+        ));
+    }
+
+    /**
+     * HTML files in posts/ that the CMS did not write. The plugin API has no way to list or
+     * read site files, so this reads the site folder directly, only inside posts/.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function scanPostFiles(PluginApi $api): array
+    {
+        if ($this->scanned !== null) {
+            return $this->scanned;
+        }
+        $this->scanned = [];
+        $root = $this->siteRoot();
+        $dir = $root === null ? false : realpath($root . DIRECTORY_SEPARATOR . 'posts');
+        if ($dir === false || !is_dir($dir) || !str_starts_with($dir, $root . DIRECTORY_SEPARATOR)) {
+            return $this->scanned;
+        }
+        $excluded = $this->cmsFileNames($api);
+        $siteUrl = static fn (string $path): string => $api->publicPath($path);
+        foreach (scandir($dir) ?: [] as $basename) {
+            if (!CmsScan::isCandidate($basename, $excluded)) {
+                continue;
+            }
+            $path = $dir . DIRECTORY_SEPARATOR . $basename;
+            if (is_link($path) || !is_file($path) || filesize($path) > CmsScan::MAX_BYTES) {
+                continue;
+            }
+            $html = (string) file_get_contents($path);
+            if (CmsScan::looksLikeCmsOutput($html)) {
+                continue;
+            }
+            $post = CmsScan::parse($html, $basename, (int) filemtime($path), $siteUrl);
+            if ($post !== null) {
+                $this->scanned[] = $post;
+            }
+        }
+        return $this->scanned;
+    }
+
+    /**
+     * File names (without .html) under posts/ that belong to the CMS: every file it has
+     * written, and the file name and slug of every post it has, published or not.
+     *
+     * @return list<string>
+     */
+    private function cmsFileNames(PluginApi $api): array
+    {
+        $names = [];
+        foreach ((array) $api->option('written_files', []) as $name) {
+            $names[] = (string) $name;
+        }
+        foreach ((new CmsStore($api))->posts() as $post) {
+            $names[] = CmsPublish::postFile($post);
+            $names[] = (string) ($post['slug'] ?? '');
+        }
+        return array_values(array_unique(array_filter($names, static fn (string $n): bool => $n !== '')));
+    }
+
+    /** @param list<array<string, mixed>> $posts */
+    private function rememberWritten(PluginApi $api, array $posts): void
+    {
+        $written = array_map('strval', (array) $api->option('written_files', []));
+        $next = $written;
+        foreach ($posts as $post) {
+            $next[] = CmsPublish::postFile($post);
+        }
+        $next = array_values(array_unique(array_filter($next)));
+        if ($next !== $written) {
+            $api->setOption('written_files', $next);
+        }
+    }
+
+    /** The published site folder, or null when the host does not say where it is. */
+    private function siteRoot(): ?string
+    {
+        if (!class_exists('Config', false) || !method_exists('Config', 'siteRoot')) {
+            return null;
+        }
+        try {
+            $root = realpath((string) Config::siteRoot());
+        } catch (Throwable) {
+            return null;
+        }
+        return $root === false ? null : $root;
     }
 
     /**
@@ -645,7 +764,8 @@ class CmsPlugin implements SneezePlugin
         $images = [];
         foreach ($posts as $i => $post) {
             $items[$i] = CmsPublish::indexItem($post, $api->publicPath(CmsPublish::postPath($post)));
-            if ($items[$i]['image'] !== '') {
+            // Hand-made posts already point at public URLs; CMS images go through the media pipeline.
+            if ($items[$i]['image'] !== '' && ($post['source'] ?? 'cms') !== 'file') {
                 $images[$i] = $items[$i]['image'];
             }
         }
@@ -734,8 +854,8 @@ class CmsPlugin implements SneezePlugin
         }
         $value['cms'] = $this->previewDesign ?? CmsDesign::clean($api->option('design', []));
         $value['cms']['posts_url'] = $api->publicPath(CmsPublish::INDEX_PATH);
-        $posts = $this->previewPosts ?? $this->publishedPosts((new CmsStore($api))->posts());
         if ($slug === 'posts') {
+            $posts = $this->previewPosts ?? $this->listedPosts($api);
             $items = [];
             foreach ($posts as $post) {
                 $items[] = CmsPublish::indexItem($post, $api->publicPath(CmsPublish::postPath($post)));
@@ -746,7 +866,7 @@ class CmsPlugin implements SneezePlugin
             return $value;
         }
         $name = substr($slug, strlen('posts/'));
-        foreach ($posts as $post) {
+        foreach ($this->previewPosts ?? $this->publishedPosts((new CmsStore($api))->posts()) as $post) {
             if (CmsPublish::postFile($post) !== $name) {
                 continue;
             }
@@ -793,7 +913,7 @@ class CmsPlugin implements SneezePlugin
             'loc' => $api->publicPath(CmsPublish::INDEX_PATH),
             'lastmod' => date('Y-m-d'),
         ]];
-        foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
+        foreach ($this->listedPosts($api) as $post) {
             $urls[] = [
                 'loc' => $api->publicPath(CmsPublish::postPath($post)),
                 'lastmod' => $this->lastmod($post['updated_at'] ?? $post['published_at'] ?? ''),
@@ -942,7 +1062,7 @@ class CmsPlugin implements SneezePlugin
         if (trim($code['html']) === '') {
             $code = CmsDesign::defaultTemplate($kind);
         }
-        $posts = $this->publishedPosts((new CmsStore($api))->posts());
+        $posts = $kind === 'posts' ? $this->listedPosts($api) : $this->publishedPosts((new CmsStore($api))->posts());
         if ($posts === []) {
             $sample = CmsDesign::samplePost();
             $second = $sample;
@@ -1107,6 +1227,11 @@ CSS,
         </div>
         <p class="muted">Markdown posts. Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
         <ul class="events-list" id="cms-post-list"></ul>
+        <div class="cms-found" id="cms-found" hidden>
+          <h4>Other files in posts/</h4>
+          <p class="muted">HTML files someone put in posts/ by hand. posts.html lists them too, using each file’s title, description, first image, and date. Publish posts to refresh the list after adding or removing one.</p>
+          <ul class="cms-found__list" id="cms-found-list"></ul>
+        </div>
       </div>
       <form id="cms-post-form" class="meta-form">
         <input type="hidden" id="cms-post-id">

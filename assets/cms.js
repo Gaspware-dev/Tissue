@@ -109,10 +109,26 @@ function wireWorkspace(sneeze, root) {
     if (preview) preview.innerHTML = '<p class="muted">Nothing to preview.</p>';
   };
 
+  const loadFound = async () => {
+    const box = root.querySelector('#cms-found');
+    const list = root.querySelector('#cms-found-list');
+    if (!box || !list) return;
+    const data = await call('posts/files');
+    const files = data.files || [];
+    list.innerHTML = '';
+    files.forEach((file) => {
+      const li = document.createElement('li');
+      li.innerHTML = `<strong>${escapeHtml(file.title)}</strong><span class="muted">${escapeHtml(file.file)} · ${escapeHtml(file.published_at)}</span>`;
+      list.appendChild(li);
+    });
+    box.hidden = files.length === 0;
+  };
+
   const loadPosts = async () => {
     const data = await call('posts');
     posts.splice(0, posts.length, ...(data.posts || []));
     renderPosts();
+    loadFound().catch(() => {});
   };
 
   const renderSources = () => {
@@ -233,6 +249,7 @@ function wireWorkspace(sneeze, root) {
     try {
       const data = await call('posts/publish', { method: 'POST', body: '{}' });
       note(`Published ${data.posts?.length || 0} posts`);
+      loadFound().catch(() => {});
     } catch (error) {
       note(error.message || 'Publish failed', true);
     }

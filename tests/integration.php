@@ -30,7 +30,8 @@ $pluginDir = "$install/plugins/cms";
 mkdir(dirname($pluginDir), 0755, true);
 symlink($tissue, $pluginDir);
 $manifest = PluginManifest::parse($pluginDir);
-ok($manifest['api'] === PluginApi::VERSION, 'manifest parses with api ' . PluginApi::VERSION);
+$supported = method_exists(PluginApi::class, 'supports') ? PluginApi::supports((int) $manifest['api']) : $manifest['api'] === PluginApi::VERSION;
+ok($supported, 'host loads plugin api ' . $manifest['api'] . ' (host speaks ' . PluginApi::VERSION . ')');
 require "$tissue/Plugin.php";
 $api = PluginApi::forPlugin($manifest, $pluginDir);
 
@@ -134,10 +135,50 @@ $html = (string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html
 ok(str_contains($html, 'Hello Renamed'), 'post html has title');
 ok(PluginHooks::errors() === [], 'no hook errors at end');
 
+// Hand-made files in posts/
+file_put_contents("$site/posts/field-notes.html", '<!DOCTYPE html><html><head><title>Field notes</title>'
+    . '<meta name="description" content="Notes from the field."><meta property="article:published_time" content="2024-05-05T08:30:00+00:00">'
+    . '<meta name="author" content="Kari"><meta property="article:tag" content="travel"></head>'
+    . '<body><main><h1>Field notes</h1><img src="img/field.jpg"><p>Body</p></main></body></html>');
+file_put_contents("$site/posts/plain-page-2023-02-03.html", '<html><body><h1>Plain page</h1><p>' . str_repeat('word ', 80) . '</p></body></html>');
+file_put_contents("$site/posts/hidden.html", '<html><head><title>Hidden</title><meta name="robots" content="noindex"></head><body></body></html>');
+file_put_contents("$site/posts/notes.txt", 'not html');
+// A CMS file left behind by a post that was deleted before the CMS tracked its files.
+file_put_contents("$site/posts/gone-post.html", '<html><body><article class="post-article wrap" itemscope itemtype="https://schema.org/BlogPosting"><h1>Gone</h1></article></body></html>');
+$secondId = 0;
+foreach ($api->option('posts') as $row) { if ($row['title'] === 'Second Post') { $secondId = (int) $row['id']; } }
+$call('POST', 'posts/publish');
+$found = $call('GET', 'posts/files')['files'];
+ok(array_column($found, 'file') === ['posts/field-notes.html', 'posts/plain-page-2023-02-03.html'], 'found hand-made files only: ' . json_encode(array_column($found, 'file')));
+$json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
+$byHref = array_column($json['posts'], null, 'href');
+$field = $byHref['/posts/field-notes.html'] ?? [];
+ok(($field['title'] ?? '') === 'Field notes' && $field['excerpt'] === 'Notes from the field.' && $field['author'] === 'Kari' && $field['tags'] === ['travel'], 'hand-made file read from its meta tags');
+ok(($field['image'] ?? '') === '/posts/img/field.jpg', 'relative image resolved against posts/');
+ok(($field['published_at'] ?? '') === date('Y-m-d H:i:s', strtotime('2024-05-05T08:30:00+00:00')), 'published time from article meta');
+$plain = $byHref['/posts/plain-page-2023-02-03.html'] ?? [];
+ok(($plain['title'] ?? '') === 'Plain page' && ($plain['published_at'] ?? '') === '2023-02-03 00:00:00' && str_ends_with((string) $plain['excerpt'], '…'), 'plain file: h1 title, date from name, short excerpt');
+ok(array_column($json['posts'], 'href')[0] === '/posts/field-notes.html', 'hand-made files sort by date with CMS posts');
+ok(!isset($byHref['/posts/hidden.html']) && !isset($byHref['/posts/gone-post.html']), 'noindex and old CMS files are not listed');
+$listing = (string) file_get_contents("$site/posts.html");
+ok(str_contains($listing, 'Field notes') && str_contains($listing, 'Plain page'), 'posts.html lists hand-made files');
+ok(str_contains((string) file_get_contents("$site/sitemap.xml"), '/posts/field-notes.html'), 'sitemap lists hand-made files');
+ok(str_contains((string) file_get_contents("$site/feed.xml"), '<title>Field notes</title>'), 'feed lists hand-made files');
+ok(str_contains((string) file_get_contents("$site/posts/field-notes.html"), '<title>Field notes</title>'), 'hand-made file is left untouched');
+// Unpublishing a CMS post leaves its file, but it must not come back as a hand-made post.
+$call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'draft', 'body_markdown' => 'Two']);
+$call('POST', 'posts/publish');
+$hrefs = array_column(json_decode((string) file_get_contents("$site/posts/index.json"), true)['posts'], 'href');
+ok(!in_array('/posts/second-post-2024-04-02-1405.html', $hrefs, true), 'an unpublished CMS post is not listed from its old file');
+$call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'published', 'body_markdown' => 'Two', 'published_at' => '2024-04-02 14:05:00']);
+$call('POST', 'posts/publish');
+
 // Design tab
 $state = $call('GET', 'design');
 ok($state['options'] === CmsDesign::defaults() && $state['templates']['post']['is_default'] && $state['templates']['posts']['uses_options'], 'design state starts at the defaults');
 ok(count($state['posts']) === 3 && $state['templates']['post']['fields'] !== [], 'design state lists posts and fields');
+$preview = $call('POST', 'design/preview', ['kind' => 'posts']);
+ok(str_contains($preview['html'], 'Field notes'), 'list preview includes hand-made files');
 $preview = $call('POST', 'design/preview', ['kind' => 'post', 'post_id' => $helloId, 'options' => ['post_show_back' => false] + CmsDesign::defaults()]);
 ok(str_contains($preview['html'], 'Hello Renamed') && !str_contains($preview['html'], 'class="post-article__back"'), 'post preview uses the chosen post and unsaved options');
 $preview = $call('POST', 'design/preview', ['kind' => 'posts', 'options' => ['list_layout' => 'cards', 'list_heading' => 'Writing'] + CmsDesign::defaults()]);
