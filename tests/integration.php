@@ -102,7 +102,8 @@ ok(!str_contains($listing, 'Draft one'), 'posts.html excludes drafts');
 $sm = (string) file_get_contents("$site/sitemap.xml");
 ok(str_contains($sm, '/posts/hello-world-2024-03-01-1000.html') && str_contains($sm, '/posts.html'), 'host sitemap includes posts and posts.html');
 ok(!str_contains($sm, 'posts/index.html'), 'sitemap drops the old index');
-ok(substr_count($sm, '<url>') === count(PageRepository::active()) + 4, 'sitemap = active pages + posts.html + 3 posts');
+ok(substr_count($sm, '<url>') === count(PageRepository::active()) + 5, 'sitemap = active pages + posts.html + 3 posts + 1 tag page');
+ok(str_contains($sm, '/posts/tag/launch.html'), 'sitemap lists the tag page');
 
 // Nothing published may depend on the studio, so deleting sneeze/ keeps the site working.
 $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, FilesystemIterator::SKIP_DOTS));
@@ -208,6 +209,97 @@ ok(($call('POST', 'design/template', ['kind' => 'post', 'html' => ' '])['ok'] ??
 $state = $call('POST', 'design/template', ['kind' => 'post', 'reset' => true]);
 ok($state['templates']['post']['is_default'], 'reset restores the default template');
 ok(PluginHooks::errors() === [], 'no hook errors after design');
+
+// Tag and category pages, feeds, neighbours, related posts, dates
+$call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'published', 'body_markdown' => 'Two', 'published_at' => '2024-04-02 14:05:00', 'tags' => 'Launch, Ærlig', 'categories' => 'News']);
+$call('POST', 'posts/publish');
+ok(is_file("$site/posts/tag/launch.html") && is_file("$site/posts/tag/launch.xml"), 'tag page and feed written');
+ok(is_file("$site/posts/tag/aerlig.html") && is_file("$site/posts/category/news.html"), 'tag slug transliterated, category page written');
+$tagPage = (string) file_get_contents("$site/posts/tag/launch.html");
+ok(str_contains($tagPage, 'Posts tagged “Launch”') && str_contains($tagPage, 'Hello Renamed') && str_contains($tagPage, 'Second Post') && !str_contains($tagPage, 'Old Post'), 'tag page lists only its posts');
+ok(str_contains($tagPage, 'data-cms-tag="Launch"') && str_contains($tagPage, 'href="/posts/tag/launch.xml"'), 'tag page filters the json and links its feed');
+$tagFeed = (string) file_get_contents("$site/posts/tag/launch.xml");
+ok(substr_count($tagFeed, '<item>') === 2 && str_contains($tagFeed, '/posts/tag/launch.xml'), 'tag feed has its posts');
+$hello = (string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html");
+ok(str_contains($hello, 'href="/posts/tag/launch.html" rel="tag">#launch</a>'), 'post page links its tags');
+ok(str_contains($hello, 'rel="prev"') && str_contains($hello, 'href="/posts/plain-page-2023-02-03.html" rel="prev"'), 'post page links the older post, hand-made ones too');
+ok(str_contains($hello, 'rel="next"') && str_contains($hello, 'class="post-related"'), 'post page links the newer and related posts');
+ok(str_contains($hello, '>1 March 2024</time>') && str_contains($hello, 'min read'), 'post date formatted, reading time shown');
+$json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
+$byHref = array_column($json['posts'], null, 'href');
+ok(($byHref['/posts/hello-world-2024-03-01-1000.html']['date'] ?? '') === '1 March 2024' && isset($byHref['/posts/field-notes.html']['text']), 'json has formatted dates and search text');
+ok(str_contains((string) ($byHref['/posts/plain-page-2023-02-03.html']['text'] ?? ''), 'word word'), 'hand-made files are searchable');
+$listing = (string) file_get_contents("$site/posts.html");
+ok(str_contains($listing, 'data-cms-search hidden') && str_contains($listing, 'data-cms-page-size="10"') && str_contains($listing, 'data-cms-more hidden'), 'posts.html has search and paging');
+
+// Old post files become redirects; old tag pages too, and their feeds go away.
+$call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'draft', 'body_markdown' => 'Two', 'tags' => 'Launch, Ærlig', 'categories' => 'News']);
+$call('POST', 'posts/publish');
+ok(str_contains((string) file_get_contents("$site/posts/second-post-2024-04-02-1405.html"), 'url=/posts.html'), 'an unpublished post file redirects to posts.html');
+ok(str_contains((string) file_get_contents("$site/posts/tag/aerlig.html"), 'url=/posts.html') && !is_file("$site/posts/tag/aerlig.xml"), 'an empty tag page redirects and its feed is removed');
+ok(is_file("$site/posts/tag/launch.html") && substr_count((string) file_get_contents("$site/posts/tag/launch.xml"), '<item>') === 1, 'other tag pages stay');
+ok(!str_contains((string) file_get_contents("$site/sitemap.xml"), 'aerlig'), 'sitemap drops the empty tag');
+$found = $call('GET', 'posts/files')['files'];
+ok(!in_array('posts/second-post-2024-04-02-1405.html', array_column($found, 'file'), true), 'redirect files are not hand-made posts');
+
+// Scheduled posts: not live until their time, then published on the next CMS visit.
+$future = date('Y-m-d H:i:s', time() + 3600);
+$r = $call('POST', 'posts', ['title' => 'Later', 'status' => 'published', 'body_markdown' => 'Soon', 'published_at' => str_replace(' ', 'T', substr($future, 0, 16))]);
+$laterId = (int) $r['post']['id'];
+ok(($r['post']['scheduled'] ?? false) === true && $r['post']['published_at'] === substr($future, 0, 16) . ':00', 'a future date schedules the post');
+$call('POST', 'posts/publish');
+$laterFile = (string) $r['post']['file'];
+ok(!is_file("$site/posts/$laterFile.html") && !str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a scheduled post is not published early');
+ok((int) $api->option('next_due') === strtotime(substr($future, 0, 16) . ':00'), 'next due time remembered');
+$stored = $api->option('posts');
+foreach ($stored as &$row) { if ((int) $row['id'] === $laterId) { $row['published_at'] = date('Y-m-d H:i:s', time() - 60); } }
+unset($row);
+$api->setOption('posts', $stored);
+$api->setOption('next_due', time() - 60);
+$call('GET', 'posts');
+ok(is_file("$site/posts/$laterFile.html") && str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a due post is published when the CMS opens');
+ok((int) $api->option('next_due') === 0, 'nothing else is due');
+
+// Preview of an unsaved post in the real layout
+$preview = $call('POST', 'posts/preview', ['title' => 'Unsaved idea', 'body_markdown' => "Some **bold** text\n\n![pic](" . $bigMedia['path'] . ")", 'tags' => 'launch']);
+ok(str_contains($preview['html'], 'Unsaved idea') && str_contains($preview['html'], '<strong>bold</strong>') && str_contains($preview['html'], 'post-article'), 'post preview renders in the Post template');
+ok(!is_file("$site/posts/unsaved-idea-" . date('Y-m-d') . '.html') && count($api->option('posts')) === 5, 'preview saves nothing');
+
+// Deploys send the CMS files and everything in posts/
+$deploy = Deployer::fileSet();
+foreach (['posts.html', 'posts/index.json', 'feed.xml', 'posts/tag/launch.html', 'posts/tag/launch.xml', 'posts/field-notes.html', 'posts/second-post-2024-04-02-1405.html', "posts/$laterFile.html"] as $path) {
+    ok(isset($deploy[$path]), "deploy sends $path");
+}
+
+// Nothing published may depend on the studio, now with tag pages and redirects too.
+$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, FilesystemIterator::SKIP_DOTS));
+$leaks = [];
+foreach ($it as $file) {
+    if (!preg_match('/\.(html|json|xml)$/', (string) $file)) continue;
+    $text = (string) file_get_contents((string) $file);
+    if (str_contains($text, '/sneeze/') || str_contains($text, 'api/media') || str_contains($text, 'plugin-assets') || str_contains($text, 'api/plugin')) {
+        $leaks[] = substr((string) $file, strlen($site));
+    }
+}
+ok($leaks === [], 'still no published file references the studio: ' . implode(', ', $leaks));
+ok(PluginHooks::errors() === [], 'no hook errors before uninstall: ' . json_encode(PluginHooks::errors()));
+
+// Lifecycle: enable is safe to repeat; uninstall removes only what the CMS wrote.
+$plugin = new CmsPlugin();
+$plugin->onEnable($api);
+$plugin->onEnable($api);
+$count = 0;
+foreach ($api->templates() as $t) { if (in_array($t['slug'], ['post', 'posts'], true)) { $count++; } }
+ok($count === 2, 'enable keeps one Post and one Posts template');
+$plugin->onDisable($api);
+ok(is_file("$site/posts.html"), 'disable keeps published files');
+$plugin->onUninstall($api);
+ok(!is_file("$site/posts.html") && !is_file("$site/posts/index.json") && !is_file("$site/feed.xml") && !is_file("$site/posts/index.html"), 'uninstall removes posts.html, the json, the feed, and the redirect');
+ok(!is_file("$site/posts/hello-world-2024-03-01-1000.html") && !is_file("$site/posts/old-post.html") && !is_file("$site/posts/second-post-2024-04-02-1405.html"), 'uninstall removes post pages and redirects');
+ok(!is_file("$site/posts/tag/launch.html") && !is_file("$site/posts/tag/launch.xml") && !is_file("$site/posts/tag/aerlig.html"), 'uninstall removes tag pages and feeds');
+ok(is_file("$site/posts/field-notes.html") && is_file("$site/posts/plain-page-2023-02-03.html") && is_file("$site/posts/notes.txt"), 'uninstall keeps hand-made files');
+$audit = Database::pdo()->query("SELECT action FROM audit_log WHERE action LIKE 'cms.%'")->fetchAll(PDO::FETCH_COLUMN);
+ok(in_array('cms.publish', $audit, true) && in_array('cms.uninstall', $audit, true) && in_array('cms.scheduled_publish', $audit, true), 'actions are in the audit log');
 
 if (getenv('KEEP_SITE')) {
     echo "site: $site\n";

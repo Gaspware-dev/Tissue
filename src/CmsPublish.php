@@ -216,24 +216,27 @@ HTML;
     }
 
     /**
-     * Plain text for the Post template. body is raw HTML for {{{post.body}}}.
+     * Plain text for the Post template. body is raw HTML for {{{post.body}}}. date and
+     * reading_time follow the layout options; datetime is for <time datetime>.
      *
      * @param array<string, mixed> $post
-     * @return array{
-     *   title: string,
-     *   excerpt: string,
-     *   body: string,
-     *   image: string,
-     *   author: string,
-     *   author_url: string,
-     *   categories: list<string>,
-     *   tags: list<string>,
-     *   published_at: string,
-     *   href: string
-     * }
+     * @param array<string, mixed> $options layout options from CmsDesign::clean()
+     * @param callable(string, string): string|null $termHref link for a tag or category
+     * @return array<string, mixed>
      */
-    public static function templatePost(array $post, string $href): array
+    public static function templatePost(array $post, string $href, array $options = [], ?callable $termHref = null): array
     {
+        $options = $options === [] ? CmsDesign::defaults() : $options;
+        $tags = self::labels($post['tags'] ?? []);
+        $categories = self::labels($post['categories'] ?? []);
+        $links = static function (string $kind, array $names) use ($termHref): array {
+            $out = [];
+            foreach ($names as $name) {
+                $out[] = ['name' => $name, 'href' => $termHref ? $termHref($kind, $name) : ''];
+            }
+            return $out;
+        };
+        $published = trim((string) ($post['published_at'] ?? ''));
         return [
             'title' => trim((string) ($post['title'] ?? '')),
             'excerpt' => trim((string) ($post['excerpt'] ?? '')),
@@ -241,26 +244,38 @@ HTML;
             'image' => trim((string) ($post['featured_image'] ?? '')),
             'author' => trim((string) ($post['author_name'] ?? '')),
             'author_url' => trim((string) ($post['author_url'] ?? '')),
-            'categories' => self::labels($post['categories'] ?? []),
-            'tags' => self::labels($post['tags'] ?? []),
-            'published_at' => trim((string) ($post['published_at'] ?? '')),
+            'categories' => $categories,
+            'tags' => $tags,
+            'category_links' => $links('category', $categories),
+            'tag_links' => $links('tag', $tags),
+            'has_terms' => $tags !== [] || $categories !== [],
+            'published_at' => $published,
+            'date' => CmsDesign::formatDate($published, (string) $options['date_format'], (bool) $options['date_show_time']),
+            'datetime' => self::isoDate($published),
+            'reading_time' => CmsDesign::readingTime(self::readingMinutes($post), (string) $options['reading_time_label']),
             'href' => $href,
         ];
     }
 
     /**
-     * One row for {{#each posts}} on the Posts template.
+     * One row for {{#each posts}} on the Posts template and for posts/index.json.
      *
      * @param array<string, mixed> $post
-     * @return array{title: string, href: string, excerpt: string, published_at: string, image: string, author: string, categories: list<string>, tags: list<string>}
+     * @param array<string, mixed> $options layout options from CmsDesign::clean()
+     * @return array<string, mixed>
      */
-    public static function indexItem(array $post, string $href): array
+    public static function indexItem(array $post, string $href, array $options = []): array
     {
+        $options = $options === [] ? CmsDesign::defaults() : $options;
+        $published = trim((string) ($post['published_at'] ?? ''));
         return [
             'title' => trim((string) ($post['title'] ?? '')),
             'href' => $href,
             'excerpt' => trim((string) ($post['excerpt'] ?? '')),
-            'published_at' => trim((string) ($post['published_at'] ?? '')),
+            'published_at' => $published,
+            'date' => CmsDesign::formatDate($published, (string) $options['date_format'], (bool) $options['date_show_time']),
+            'datetime' => self::isoDate($published),
+            'reading_time' => CmsDesign::readingTime(self::readingMinutes($post), (string) $options['reading_time_label']),
             'image' => trim((string) ($post['featured_image'] ?? '')),
             'author' => trim((string) ($post['author_name'] ?? '')),
             'categories' => self::labels($post['categories'] ?? []),
@@ -268,6 +283,195 @@ HTML;
         ];
     }
 
+    /** Words in a post's body, read at about 220 words a minute, at least one minute. */
+    public static function readingMinutes(array $post): int
+    {
+        $text = self::plainText($post);
+        $words = $text === '' ? 0 : count(preg_split('/\s+/u', $text) ?: []);
+        return max(1, (int) round($words / 220));
+    }
+
+    /** The body of a post as plain text, for search and reading time. */
+    public static function plainText(array $post): string
+    {
+        $text = isset($post['body_text']) ? (string) $post['body_text'] : html_entity_decode(
+            strip_tags((string) preg_replace('#<(script|style)\b[^>]*>.*?</\1>#is', ' ', str_replace('<', ' <', (string) ($post['body_html'] ?? '')))),
+            ENT_QUOTES | ENT_HTML5,
+            'UTF-8'
+        );
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
+    }
+
+    /** A stored date as ISO 8601 for <time datetime>, or '' when it cannot be read. */
+    public static function isoDate(string $value): string
+    {
+        $stamp = self::timestamp($value);
+        return $stamp === null ? '' : date('c', $stamp);
+    }
+
+    public static function timestamp(mixed $value): ?int
+    {
+        $value = trim((string) $value);
+        if ($value === '') {
+            return null;
+        }
+        $stamp = strtotime($value);
+        return $stamp === false ? null : $stamp;
+    }
+
+    /** True when a published post's date is still in the future, so it is not live yet. */
+    public static function isScheduled(array $post, ?int $now = null): bool
+    {
+        $stamp = self::timestamp($post['published_at'] ?? null);
+        return $stamp !== null && $stamp > ($now ?? time());
+    }
+
+    /**
+     * The post just before and after $post in a newest-first list. A post that is not in the
+     * list yet (a preview) is placed by its date.
+     *
+     * @param list<array<string, mixed>> $listed
+     * @param array<string, mixed> $post
+     * @return array{older: array<string, mixed>|null, newer: array<string, mixed>|null}
+     */
+    public static function neighbours(array $listed, array $post): array
+    {
+        $listed = array_values($listed);
+        $file = self::postFile($post);
+        foreach ($listed as $i => $row) {
+            if (self::postFile($row) === $file) {
+                return ['older' => $listed[$i + 1] ?? null, 'newer' => $listed[$i - 1] ?? null];
+            }
+        }
+        $at = (string) ($post['published_at'] ?? '');
+        $older = null;
+        $newer = null;
+        foreach ($listed as $row) {
+            if ((string) ($row['published_at'] ?? '') > $at) {
+                $newer = $row;
+            } elseif ($older === null) {
+                $older = $row;
+            }
+        }
+        return ['older' => $older, 'newer' => $newer];
+    }
+
+    /**
+     * Up to $limit other posts: those sharing the most tags and categories first, then the
+     * newest, so a post with no matches still suggests something to read.
+     *
+     * @param list<array<string, mixed>> $listed newest first
+     * @param array<string, mixed> $post
+     * @return list<array<string, mixed>>
+     */
+    public static function related(array $listed, array $post, int $limit): array
+    {
+        $file = self::postFile($post);
+        $slugs = static function (array $row, string $field): array {
+            return array_map([self::class, 'termSlug'], self::labels($row[$field] ?? []));
+        };
+        $tags = $slugs($post, 'tags');
+        $categories = $slugs($post, 'categories');
+        $scored = [];
+        $rest = [];
+        foreach (array_values($listed) as $i => $row) {
+            if (self::postFile($row) === $file) {
+                continue;
+            }
+            $score = 2 * count(array_intersect($tags, $slugs($row, 'tags')))
+                + count(array_intersect($categories, $slugs($row, 'categories')));
+            if ($score > 0) {
+                $scored[] = ['score' => $score, 'i' => $i, 'row' => $row];
+            } else {
+                $rest[] = $row;
+            }
+        }
+        usort($scored, static fn (array $a, array $b): int => [$b['score'], $a['i']] <=> [$a['score'], $b['i']]);
+        $out = array_column($scored, 'row');
+        foreach ($rest as $row) {
+            $out[] = $row;
+        }
+        return array_slice($out, 0, max(0, $limit));
+    }
+
+    /** Tag and category kinds, each with its own folder under posts/. */
+    public const TERM_KINDS = ['tag', 'category'];
+
+    /**
+     * Tag or category names used by the posts, in first-seen spelling, one per URL.
+     *
+     * @param list<array<string, mixed>> $posts
+     * @return list<string>
+     */
+    public static function terms(array $posts, string $kind): array
+    {
+        $field = $kind === 'tag' ? 'tags' : 'categories';
+        $out = [];
+        foreach ($posts as $post) {
+            foreach (self::labels($post[$field] ?? []) as $name) {
+                $slug = self::termSlug($name);
+                if (!isset($out[$slug])) {
+                    $out[$slug] = $name;
+                }
+            }
+        }
+        return array_values($out);
+    }
+
+    /**
+     * Posts that carry the tag or category, compared by URL slug.
+     *
+     * @param list<array<string, mixed>> $posts
+     * @return list<array<string, mixed>>
+     */
+    public static function withTerm(array $posts, string $kind, string $name): array
+    {
+        $field = $kind === 'tag' ? 'tags' : 'categories';
+        $slug = self::termSlug($name);
+        $out = [];
+        foreach ($posts as $post) {
+            foreach (self::labels($post[$field] ?? []) as $label) {
+                if (self::termSlug($label) === $slug) {
+                    $out[] = $post;
+                    break;
+                }
+            }
+        }
+        return $out;
+    }
+
+    public static function termSlug(string $name): string
+    {
+        $lower = strtr(mb_strtolower(trim($name)), [
+            'æ' => 'ae', 'ø' => 'o', 'å' => 'a', 'ä' => 'a', 'ö' => 'o', 'ü' => 'u', 'ß' => 'ss',
+            'é' => 'e', 'è' => 'e', 'ê' => 'e', 'á' => 'a', 'à' => 'a', 'ó' => 'o', 'ò' => 'o', 'ô' => 'o',
+            'í' => 'i', 'ñ' => 'n', 'ç' => 'c',
+        ]);
+        $slug = trim((string) preg_replace('/[^a-z0-9]+/', '-', $lower), '-');
+        return $slug !== '' ? $slug : 'term-' . substr(md5($lower), 0, 8);
+    }
+
+    public static function termPath(string $kind, string $name): string
+    {
+        return 'posts/' . $kind . '/' . self::termSlug($name) . '.html';
+    }
+
+    public static function termFeedPath(string $kind, string $name): string
+    {
+        return 'posts/' . $kind . '/' . self::termSlug($name) . '.xml';
+    }
+
+    /**
+     * True for files the CMS may turn into a redirect, or remove, once it stops writing them:
+     * post pages directly in posts/, and tag and category pages and feeds.
+     */
+    public static function isRetirable(string $path): bool
+    {
+        if (preg_match('#^posts/(tag|category)/[^/]+\.(html|xml)$#', $path)) {
+            return true;
+        }
+        return (bool) preg_match('#^posts/[^/]+\.html$#', $path) && $path !== 'posts/index.html';
+    }
     public static function usesContentSlot(string $html): bool
     {
         return (bool) preg_match('/\{\{\s*slot:content\s*\}\}/', $html);
@@ -616,9 +820,11 @@ CSS;
             . "</urlset>\n";
     }
 
-    public static function documentShell(string $main): string
+    /** $head is extra markup after the feed link; templates from before it existed pass none. */
+    public static function documentShell(string $main, string $head = ''): string
     {
         $main = rtrim($main);
+        $head = $head === '' ? '' : "\n  " . $head;
         return <<<HTML
 <!DOCTYPE html>
 <html lang="en">
@@ -638,7 +844,7 @@ CSS;
   <meta name="twitter:title" content="{{page.seo_title}}">
   <meta name="twitter:description" content="{{page.seo_description}}">
   {{#if page.og_image}}<meta name="twitter:image" content="{{page.og_image}}">{{/if}}
-  <link rel="alternate" type="application/rss+xml" title="{{site.title}} posts" href="{{site.web_base}}feed.xml">
+  <link rel="alternate" type="application/rss+xml" title="{{site.title}} posts" href="{{site.web_base}}feed.xml">{$head}
   <script type="application/ld+json">{{{page.json_ld}}}</script>
   <!-- sneeze:css -->
 </head>

@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/CmsStore.php';
 require_once __DIR__ . '/../src/CmsSync.php';
 require_once __DIR__ . '/../src/CmsPublish.php';
 require_once __DIR__ . '/../src/CmsDesign.php';
+require_once __DIR__ . '/../src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/../src/CmsScan.php';
 
 $failures = 0;
@@ -237,8 +238,9 @@ $indexTpl = CmsDesign::indexHtml();
 check(str_contains($postTpl, '{{post.title}}'), 'post template prints the title');
 check(str_contains($postTpl, '{{{post.body}}}'), 'post template prints the raw body');
 check(str_contains($postTpl, '{{#if post.image}}'), 'post template gates the image');
-check(str_contains($postTpl, '{{#each post.categories}}'), 'post template lists categories');
-check(str_contains($postTpl, '{{#each post.tags}}'), 'post template lists tags');
+check(str_contains($postTpl, '{{#each post.category_links}}'), 'post template lists categories');
+check(str_contains($postTpl, '{{#each post.tag_links}}'), 'post template lists tags');
+check(str_contains($postTpl, '{{post.older.href}}') && str_contains($postTpl, '{{#each post.related}}'), 'post template links other posts');
 check(str_contains($postTpl, 'href="{{site.web_base}}feed.xml"'), 'post template feed link follows the site');
 check(!str_contains($postTpl, '{{slot:content}}'), 'post template has no content slot');
 check(!preg_match('#href="https?://#', $postTpl), 'post template has no baked feed url');
@@ -249,7 +251,7 @@ check(str_contains($indexTpl, '{{#each posts}}'), 'index template lists posts');
 check(str_contains($indexTpl, '{{href}}'), 'index template uses the item href');
 check(str_contains($indexTpl, '{{title}}'), 'index template uses the item title');
 check(str_contains($indexTpl, '{{excerpt}}'), 'index template uses the item excerpt');
-check(str_contains($indexTpl, '{{published_at}}'), 'index template uses the item date');
+check(str_contains($indexTpl, '{{date}}') && str_contains($indexTpl, '{{datetime}}'), 'index template uses the item date');
 check(str_contains($indexTpl, '{{image}}'), 'index template uses the item image');
 check(str_contains($indexTpl, 'href="{{site.web_base}}feed.xml"'), 'index template feed link follows the site');
 check(!str_contains($indexTpl, '{{slot:content}}'), 'index template has no content slot');
@@ -297,7 +299,13 @@ checkSame(CmsPublish::templatePost([
     'author_url' => '',
     'categories' => ['News', 'Notes'],
     'tags' => [],
+    'category_links' => [['name' => 'News', 'href' => ''], ['name' => 'Notes', 'href' => '']],
+    'tag_links' => [],
+    'has_terms' => true,
     'published_at' => '',
+    'date' => '',
+    'datetime' => '',
+    'reading_time' => '1 min read',
     'href' => '/x',
 ], 'template post defaults');
 checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
@@ -305,6 +313,9 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'href' => '/posts/a-b.html',
     'excerpt' => 'Short',
     'published_at' => '2024-01-02 03:04:05',
+    'date' => '2 January 2024',
+    'datetime' => date('c', strtotime('2024-01-02 03:04:05')),
+    'reading_time' => '1 min read',
     'image' => 'uploads/a.jpg',
     'author' => 'Ada',
     'categories' => ['News'],
@@ -403,7 +414,8 @@ checkSame($postsJson['posts'][0]['href'], '/posts/a.html', 'posts json lists ite
 checkSame($postsJson['generated_at'], '2026-11-30T09:00:00+00:00', 'posts json has a timestamp');
 $redirect = CmsPublish::redirectHtml('/posts.html');
 check(str_contains($redirect, 'url=/posts.html') && str_contains($redirect, 'href="/posts.html"'), 'old index redirects to posts.html');
-check(str_contains(CmsDesign::indexHtml(), 'data-cms-posts="{{posts_json}}"'), 'Posts template points the list at the JSON');
+check(str_contains(CmsDesign::indexHtml(), 'data-cms-posts="{{listing.json}}"'), 'Posts template points the list at the JSON');
+check(str_contains(CmsDesign::indexHtml(), 'data-cms-tag="{{listing.tag}}"') && str_contains(CmsDesign::indexJs(), "getAttribute('data-cms-tag')"), 'tag pages filter the loaded list');
 check(str_contains(CmsDesign::indexHtml(), '<template data-cms-post-item>'), 'Posts template has an item shape');
 check(!str_contains(CmsDesign::indexJs(), 'sneeze') && !str_contains(CmsDesign::indexJs(), 'api/'), 'posts.html script has no host calls');
 check(CmsPublish::legacyIndexTemplateHtml() !== CmsDesign::indexHtml(), 'legacy Posts template differs from the new one');
@@ -422,10 +434,60 @@ checkSame($clean['list_heading'], 'News', 'design trims text');
 check(!array_key_exists('nope', $clean), 'design drops unknown keys');
 checkSame(CmsDesign::clean(null), CmsDesign::defaults(), 'design defaults when nothing is stored');
 check(array_keys(CmsDesign::clean([])) === array_column(CmsDesign::schema(), 'key'), 'design covers every option');
+// These options are applied in PHP (dates, headings, which pages exist), not read by a template.
+$phpOptions = ['list_heading', 'taxonomy_pages', 'tag_heading', 'category_heading', 'date_format', 'date_show_time', 'reading_time_label'];
 foreach (CmsDesign::schema() as $option) {
+    if (in_array($option['key'], $phpOptions, true)) {
+        continue;
+    }
     $tpl = $option['kind'] === 'post' ? CmsDesign::postHtml() : CmsDesign::indexHtml();
     check(str_contains($tpl, 'cms.' . $option['key']), "default {$option['kind']} template reads {$option['key']}");
 }
+checkSame(CmsDesign::clean(['list_page_size' => '25'])['list_page_size'], 25, 'page size is a number');
+checkSame(CmsDesign::clean(['list_page_size' => '-3'])['list_page_size'], 0, 'page size has a floor');
+checkSame(CmsDesign::clean(['list_page_size' => 'lots'])['list_page_size'], 10, 'bad page size falls back');
+check(CmsDesign::isPreviousDefault('post', CmsDesign::defaultTemplate('post')) === false
+    && CmsDesign::isPreviousDefault('post', ['html' => CmsLegacyTemplates::postHtmlV1(), 'css' => CmsLegacyTemplates::postCssV1(), 'js' => '']), '1.3 Post template is recognised');
+check(CmsDesign::isPreviousDefault('posts', ['html' => CmsLegacyTemplates::indexHtmlV1(), 'css' => CmsLegacyTemplates::indexCssV1(), 'js' => CmsLegacyTemplates::indexJsV1()]), '1.3 Posts template is recognised');
+check(!str_contains(CmsLegacyTemplates::postHtmlV1(), 'listing.') && !str_contains(CmsPublish::documentShell('<main></main>'), "feed.xml\">\n  \n"), 'frozen shell has no head extra');
+
+// Dates and reading time
+checkSame(CmsDesign::formatDate('2026-11-30 14:05:00', 'long'), '30 November 2026', 'long date');
+checkSame(CmsDesign::formatDate('2026-11-30 14:05:00', 'us', true), 'November 30, 2026 at 2:05 PM', 'US date with time');
+checkSame(CmsDesign::formatDate('2026-03-01 09:00:00', 'nb', true), '1. mars 2026 kl. 09:00', 'Norwegian date with time');
+checkSame(CmsDesign::formatDate('2026-03-01 09:00:00', 'numeric'), '01.03.2026', 'numeric date');
+checkSame(CmsDesign::formatDate('2026-03-01 09:00:00', 'iso'), '2026-03-01', 'iso date');
+checkSame(CmsDesign::formatDate('', 'long'), '', 'no date stays empty');
+checkSame(CmsDesign::readingTime(4, '{n} min read'), '4 min read', 'reading time label');
+checkSame(CmsDesign::readingTime(4, 'min lesing'), '4 min lesing', 'reading time label without {n}');
+checkSame(CmsPublish::readingMinutes(['body_html' => '<p>' . str_repeat('word ', 660) . '</p>']), 3, '660 words is three minutes');
+checkSame(CmsPublish::readingMinutes(['body_html' => '']), 1, 'reading time is at least a minute');
+checkSame(CmsPublish::plainText(['body_html' => '<p>One</p><p>Two&amp;three</p><script>x()</script>']), 'One Two&three', 'plain text from html');
+$item = CmsPublish::indexItem(['title' => 'T', 'published_at' => '2026-11-30 14:05:00', 'body_html' => '<p>hi</p>'], '/posts/t.html', ['date_format' => 'nb', 'date_show_time' => false, 'reading_time_label' => '{n} min'] + CmsDesign::defaults());
+checkSame([$item['date'], $item['reading_time']], ['30. november 2026', '1 min'], 'list items carry the formatted date');
+check(str_starts_with($item['datetime'], '2026-11-30T14:05:00'), 'list items carry an ISO datetime');
+
+// Tags, categories, neighbours, related
+$posts = [
+    ['file' => 'c', 'published_at' => '2026-03-01 00:00:00', 'tags' => ['Travel', 'Food'], 'categories' => ['Notes']],
+    ['file' => 'b', 'published_at' => '2026-02-01 00:00:00', 'tags' => ['travel'], 'categories' => []],
+    ['file' => 'a', 'published_at' => '2026-01-01 00:00:00', 'tags' => ['Code'], 'categories' => ['Notes']],
+];
+checkSame(CmsPublish::terms($posts, 'tag'), ['Travel', 'Food', 'Code'], 'tags collected once per slug');
+checkSame(array_column(CmsPublish::withTerm($posts, 'tag', 'TRAVEL'), 'file'), ['c', 'b'], 'posts with a tag, any case');
+checkSame(CmsPublish::termSlug('Ærlig talt & øl'), 'aerlig-talt-ol', 'term slugs transliterate');
+checkSame(CmsPublish::termPath('category', 'Notes'), 'posts/category/notes.html', 'category page path');
+checkSame(CmsPublish::termFeedPath('tag', 'Food'), 'posts/tag/food.xml', 'tag feed path');
+$n = CmsPublish::neighbours($posts, $posts[1]);
+checkSame([$n['older']['file'], $n['newer']['file']], ['a', 'c'], 'older and newer posts');
+$n = CmsPublish::neighbours($posts, ['file' => 'new', 'published_at' => '2026-02-15 00:00:00']);
+checkSame([$n['older']['file'], $n['newer']['file']], ['b', 'c'], 'an unsaved post is placed by date');
+checkSame(CmsPublish::neighbours($posts, $posts[0])['newer'], null, 'newest post has no newer post');
+checkSame(array_column(CmsPublish::related($posts, $posts[0], 3), 'file'), ['b', 'a'], 'related by tag, then by category');
+checkSame(array_column(CmsPublish::related($posts, ['file' => 'x', 'tags' => ['none']], 2), 'file'), ['c', 'b'], 'related falls back to the newest');
+check(CmsPublish::isRetirable('posts/old-2024-01-01-1200.html') && CmsPublish::isRetirable('posts/tag/x.xml'), 'old post pages and tag files can be retired');
+check(!CmsPublish::isRetirable('posts/index.html') && !CmsPublish::isRetirable('posts.html') && !CmsPublish::isRetirable('posts/img/a.html'), 'other files are never retired');
+check(CmsPublish::isScheduled(['published_at' => date('Y-m-d H:i:s', time() + 3600)]) && !CmsPublish::isScheduled(['published_at' => '2020-01-01 00:00:00']), 'future posts are scheduled');
 check(CmsDesign::isPreviousDefault('post', ['html' => CmsPublish::postTemplateHtmlV1(), 'css' => CmsPublish::postTemplateCssV1(), 'js' => '']), 'old Post template is recognised');
 check(CmsDesign::isPreviousDefault('posts', ['html' => CmsPublish::indexTemplateHtmlV2(), 'css' => CmsPublish::indexTemplateCssV1(), 'js' => CmsPublish::indexTemplateJsV2()]), '1.1 Posts template is recognised');
 check(!CmsDesign::isPreviousDefault('posts', ['html' => CmsPublish::indexTemplateHtmlV2() . '<!-- mine -->', 'css' => '', 'js' => '']), 'an edited Posts template is left alone');
