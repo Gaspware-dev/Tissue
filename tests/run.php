@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/CmsStore.php';
 require_once __DIR__ . '/../src/CmsSync.php';
 require_once __DIR__ . '/../src/CmsPublish.php';
 require_once __DIR__ . '/../src/CmsDesign.php';
+require_once __DIR__ . '/../src/CmsScan.php';
 
 $failures = 0;
 
@@ -439,6 +440,37 @@ foreach (['post', 'posts'] as $kind) {
     check(CmsDesign::fields($kind) !== [], "{$kind} has a field reference");
 }
 check(str_contains(CmsDesign::indexJs(), "'author'"), 'list script fills the author');
+
+// Hand-made files in posts/
+check(CmsScan::isCandidate('my-page.html', []), 'html file is a candidate');
+check(!CmsScan::isCandidate('index.html', []), 'index is not a candidate');
+check(!CmsScan::isCandidate('.hidden.html', []) && !CmsScan::isCandidate('notes.txt', []) && !CmsScan::isCandidate('index.json', []), 'dot files and other types are skipped');
+check(!CmsScan::isCandidate('hello-2024-01-01-1200.html', ['hello-2024-01-01-1200']), 'files the CMS wrote are skipped');
+$url = static fn (string $path): string => '/' . $path;
+checkSame(CmsScan::resolveUrl('img/a.jpg', $url), '/posts/img/a.jpg', 'relative image resolved under posts/');
+checkSame(CmsScan::resolveUrl('../uploads/a.jpg', $url), '/uploads/a.jpg', 'parent image resolved to the site root');
+checkSame(CmsScan::resolveUrl('https://cdn.example.com/a.jpg', $url), 'https://cdn.example.com/a.jpg', 'absolute image kept');
+checkSame(CmsScan::resolveUrl('/uploads/a.jpg', $url), '/uploads/a.jpg', 'root image kept');
+$scan = CmsScan::parse('<html><head><meta property="og:title" content="OG &amp; title"><title>Doc</title>'
+    . '<meta property="og:description" content="From OG"><meta property="og:image" content="cover.png">'
+    . '<meta property="article:section" content="Guides"><meta name="keywords" content="a, b"></head>'
+    . '<body><article><time datetime="2025-06-07T10:11:00">June</time><p>First</p></article></body></html>', 'guide.html', 0, $url);
+checkSame($scan['title'], 'OG & title', 'og:title wins');
+checkSame($scan['excerpt'], 'From OG', 'og:description used when there is no description');
+checkSame($scan['featured_image'], '/posts/cover.png', 'og:image resolved');
+checkSame($scan['published_at'], '2025-06-07 10:11:00', 'date from the first time element');
+checkSame($scan['categories'], ['Guides'], 'section becomes a category');
+checkSame($scan['tags'], ['a', 'b'], 'keywords become tags');
+checkSame($scan['file'], 'guide', 'file name kept');
+checkSame($scan['source'], 'file', 'marked as a hand-made file');
+$bare = CmsScan::parse('<p>Just text with ünïcode</p>', 'my_old-page-2022-10-11-0930.html', 1700000000, $url);
+checkSame($bare['title'], 'My old page', 'title from the file name');
+checkSame($bare['published_at'], '2022-10-11 09:30:00', 'date and time from the file name');
+checkSame($bare['excerpt'], 'Just text with ünïcode', 'utf-8 text kept');
+checkSame(CmsScan::parse('<p>x</p>', 'plain.html', 1700000000, $url)['published_at'], date('Y-m-d H:i:s', 1700000000), 'falls back to the file time');
+checkSame(CmsScan::parse('<meta name="robots" content="noindex, follow">', 'x.html', 0, $url), null, 'noindex pages are skipped');
+check(CmsScan::looksLikeCmsOutput('<article class="post-article wrap" itemtype="https://schema.org/BlogPosting">'), 'CMS output is recognised');
+check(!CmsScan::looksLikeCmsOutput('<article class="post">'), 'other html is not CMS output');
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");

@@ -22,6 +22,22 @@ A post gets its file name the first time it is published: `posts/{title}-{YYYY-M
 
 Everything the plugin publishes is a plain static file: post HTML, `posts.html` with an inline script, `posts/index.json`, `feed.xml`, and images in the published asset folder (small images are inlined). Nothing calls the studio, so deleting the `sneeze/` folder leaves posts, the list, the feed, and the sitemap working.
 
+### Hand-made files in posts/
+
+You can also put HTML files in `posts/` yourself, by FTP or any other way. Every publish scans `posts/` and lists those files on `posts.html`, in `posts/index.json`, in `sitemap.xml`, and in `feed.xml`, sorted by date together with CMS posts. The CMS never changes these files.
+
+For each file it reads:
+
+- **Title:** `og:title`, then `<title>`, then the first `<h1>`, then the file name.
+- **Excerpt:** the meta description or `og:description`, then the first paragraph (up to 220 characters).
+- **Image:** `og:image`, then the first image in `<article>` or `<main>`. A relative path is resolved from `posts/`.
+- **Date:** `article:published_time`, then the first `<time datetime>`, then `<meta name="date">`, then a date at the end of the file name (`name-2026-11-30.html` or `name-2026-11-30-0937.html`), then the file's modified time.
+- **Author, categories, tags:** `author`, `article:section`, and `article:tag` (or `keywords`).
+
+A file with `<meta name="robots" content="noindex">` is not listed. Neither is `posts/index.html`, or any file the CMS wrote, including files of posts that were since unpublished or deleted.
+
+The Posts tab shows the files it found under **Other files in posts/**. A file added after the last publish appears once you publish again. Without Sneeze (after deleting `sneeze/`), nothing rescans the folder, so a new file only shows on `posts.html` if you add it to `posts/index.json` yourself. The JSON is a plain list of `{title, href, excerpt, published_at, image, author, categories, tags}`.
+
 ### Designing post pages
 
 Open the CMS workspace and choose **Post design** (admins only, like the Library). It has two pages to design: **Post page**, the layout of every post file, and **Post list**, which is `posts.html`.
