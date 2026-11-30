@@ -77,9 +77,20 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
         });
 
-        // Scheduled posts go live on the first studio save after their time.
-        $api->on('page.saved', function () use ($api): void {
+        // Scheduled posts go live on the first scheduler run after their time: every minute
+        // with a cron job, otherwise while someone uses the studio.
+        $api->on('scheduler.run', function () use ($api): void {
             $this->publishDue($api);
+        });
+
+        // Posts in Sneeze's site search (the Search block) and in llms.txt.
+        $api->filter('search.entries', function (mixed $value, array $context) use ($api): mixed {
+            unset($context);
+            return is_array($value) ? array_merge($value, $this->searchEntries($api)) : $value;
+        });
+        $api->filter('llms.entries', function (mixed $value, array $context) use ($api): mixed {
+            unset($context);
+            return is_array($value) ? array_merge($value, $this->llmsEntries($api)) : $value;
         });
 
         $api->workspace([
@@ -196,17 +207,63 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $paths[] = 'posts/' . $name . '.html';
         }
         array_push($paths, CmsPublish::INDEX_PATH, CmsPublish::JSON_PATH, 'posts/index.html', 'feed.xml');
-        $root = $this->siteRoot();
-        $dir = $root === null ? false : realpath($root . DIRECTORY_SEPARATOR . 'posts');
-        if ($root !== null && $dir !== false && is_dir($dir) && str_starts_with($dir, $root . DIRECTORY_SEPARATOR)) {
-            $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
-            foreach ($files as $file) {
-                if ($file instanceof SplFileInfo && $file->isFile() && !$file->isLink()) {
-                    $paths[] = ltrim(str_replace('\\', '/', substr($file->getPathname(), strlen($root))), '/');
-                }
+        foreach ($api->listSiteFiles('posts', true) as $item) {
+            if (($item['type'] ?? '') === 'file') {
+                $paths[] = (string) $item['path'];
             }
         }
         return array_values(array_unique($paths));
+    }
+
+    /**
+     * Site search entries for every listed post (search.entries).
+     *
+     * @return list<array<string, string>>
+     */
+    private function searchEntries(PluginApi $api): array
+    {
+        $out = [];
+        foreach ($this->listedPosts($api) as $post) {
+            $out[] = [
+                't' => (string) ($post['title'] ?? ''),
+                'u' => $api->publicPath(CmsPublish::postPath($post)),
+                'd' => (string) (trim((string) ($post['seo_description'] ?? '')) ?: ($post['excerpt'] ?? '')),
+                'x' => CmsPublish::plainText($post),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * llms.txt links: posts.html and every listed post, under "Posts" (llms.entries).
+     *
+     * @return list<array<string, string>>
+     */
+    private function llmsEntries(PluginApi $api): array
+    {
+        $listed = $this->listedPosts($api);
+        if ($listed === []) {
+            return [];
+        }
+        $out = [[
+            'title' => (string) $this->design($api)['list_heading'],
+            'url' => $api->publicPath(CmsPublish::INDEX_PATH),
+            'description' => 'Every post, newest first',
+            'section' => 'Posts',
+        ]];
+        foreach ($listed as $post) {
+            $entry = [
+                'title' => (string) ($post['title'] ?? ''),
+                'url' => $api->publicPath(CmsPublish::postPath($post)),
+                'section' => 'Posts',
+            ];
+            $description = trim((string) ($post['seo_description'] ?? '')) ?: trim((string) ($post['excerpt'] ?? ''));
+            if ($description !== '') {
+                $entry['description'] = $description;
+            }
+            $out[] = $entry;
+        }
+        return $out;
     }
 
     /** True when a published post shows the media file at $path. */
@@ -226,8 +283,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     {
         $api->route('GET', 'posts', function (array $body, array $query) use ($api): array {
             unset($body);
-            // Opening the CMS is a good moment to publish posts whose scheduled time has passed.
-            $this->publishDue($api);
             $store = new CmsStore($api);
             $id = (int) ($query['id'] ?? 0);
             if ($id > 0) {
@@ -256,7 +311,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
         $api->route('POST', 'posts/publish', function () use ($api): array {
             $this->publishStatic($api);
-            $this->writeSitemap($api);
+            $api->refreshSiteFiles();
             $posts = $this->publishedPosts((new CmsStore($api))->posts());
             $api->audit('publish', count($posts) . ' posts');
             $written = [];
@@ -365,7 +420,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             if ($user === null) {
                 return $this->fail('Not signed in');
             }
-            $this->publishDue($api);
             return [
                 'id' => (int) $user['id'],
                 'username' => (string) $user['username'],
@@ -987,7 +1041,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         }
         $this->syncBuiltinEntries($api);
         $this->publishStatic($api);
-        $this->writeSitemap($api);
+        $api->refreshSiteFiles();
         $api->audit('scheduled_publish', 'Published posts scheduled for ' . date('Y-m-d H:i', $due));
         return true;
     }
@@ -1044,8 +1098,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     }
 
     /**
-     * HTML files in posts/ that the CMS did not write. Files are read with readSiteFile. The
-     * plugin API has no way to list site files, so the names come from the site folder.
+     * HTML files in posts/ that the CMS did not write, found with listSiteFiles and read with
+     * readSiteFile.
      *
      * @return list<array<string, mixed>>
      */
@@ -1055,19 +1109,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return $this->scanned;
         }
         $this->scanned = [];
-        $root = $this->siteRoot();
-        $dir = $root === null ? false : realpath($root . DIRECTORY_SEPARATOR . 'posts');
-        if ($dir === false || !is_dir($dir) || !str_starts_with($dir, $root . DIRECTORY_SEPARATOR)) {
-            return $this->scanned;
-        }
         $excluded = $this->cmsFileNames($api);
         $siteUrl = static fn (string $path): string => $api->publicPath($path);
-        foreach (scandir($dir) ?: [] as $basename) {
-            if (!CmsScan::isCandidate($basename, $excluded)) {
-                continue;
-            }
-            $path = $dir . DIRECTORY_SEPARATOR . $basename;
-            if (is_link($path) || !is_file($path) || filesize($path) > CmsScan::MAX_BYTES) {
+        foreach ($api->listSiteFiles('posts') as $item) {
+            $basename = (string) ($item['name'] ?? '');
+            if (($item['type'] ?? '') !== 'file' || !CmsScan::isCandidate($basename, $excluded) || (int) ($item['size'] ?? 0) > CmsScan::MAX_BYTES) {
                 continue;
             }
             try {
@@ -1078,7 +1124,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             if (CmsScan::looksLikeCmsOutput($html)) {
                 continue;
             }
-            $post = CmsScan::parse($html, $basename, (int) filemtime($path), $siteUrl);
+            $post = CmsScan::parse($html, $basename, (int) ($item['modified'] ?? time()), $siteUrl);
             if ($post !== null) {
                 $this->scanned[] = $post;
             }
@@ -1117,20 +1163,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         if ($next !== $written) {
             $api->setOption('written_files', $next);
         }
-    }
-
-    /** The published site folder, or null when the host does not say where it is. */
-    private function siteRoot(): ?string
-    {
-        if (!class_exists('Config', false) || !method_exists('Config', 'siteRoot')) {
-            return null;
-        }
-        try {
-            $root = realpath((string) Config::siteRoot());
-        } catch (Throwable) {
-            return null;
-        }
-        return $root === false ? null : $root;
     }
 
     /**
@@ -1201,26 +1233,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
         }
         return false;
-    }
-
-    /**
-     * Rewrite sitemap.xml outside a host publish, the way core does: every page that is
-     * not archived, then the sitemap.urls filter (which adds the posts).
-     */
-    private function writeSitemap(PluginApi $api): void
-    {
-        $entries = [];
-        foreach ($api->pages() as $page) {
-            if (!is_array($page) || ($page['archived_at'] ?? null) !== null) {
-                continue;
-            }
-            $entries[] = [
-                'loc' => $api->publicPath($api->pagePath((string) ($page['slug'] ?? ''))),
-                'lastmod' => $this->lastmod($page['updated_at'] ?? ''),
-            ];
-        }
-        $filtered = $api->apply('sitemap.urls', $entries, ['scope' => 'all']);
-        $api->writeSiteFile('sitemap.xml', CmsPublish::sitemapXml(is_array($filtered) ? $filtered : $entries));
     }
 
     /**
@@ -1576,7 +1588,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 $spec['page'] = $this->indexPage($api);
                 $spec['content'] = CmsPublish::usesContentSlot($code['html']) ? CmsPublish::indexSection($this->withHrefs($api, $posts)) : '';
             }
-            return self::fixPreviewMedia($api->compileDocument($spec));
+            return $api->compileDocument($spec);
         } finally {
             $this->previewDesign = null;
             $this->previewPosts = null;
@@ -1599,12 +1611,12 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->previewDesign = CmsDesign::clean($api->option('design', []));
         $this->previewPost = $post;
         try {
-            return self::fixPreviewMedia($api->compileDocument([
+            return $api->compileDocument([
                 'template' => $code,
                 'preview' => true,
                 'page' => $this->postPage($api, $post),
                 'content' => CmsPublish::usesContentSlot($code['html']) ? CmsPublish::article($post) : '',
-            ]));
+            ]);
         } finally {
             $this->previewDesign = null;
             $this->previewPost = null;
@@ -1626,20 +1638,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'content' => $html,
             'preview' => true,
         ]);
-        if (!preg_match('#<div data-cms-md>(.*)<div data-cms-md-end></div>#s', self::fixPreviewMedia($compiled), $m)) {
+        if (!preg_match('#<div data-cms-md>(.*)<div data-cms-md-end></div>#s', $compiled, $m)) {
             return $html;
         }
         return $m[1];
-    }
-
-    /**
-     * In preview, Sneeze rewrites a media reference to its studio URL and then rewrites the
-     * shorter forms of that URL again, so the origin repeats ("http://hhttp://h/http://h/api/…").
-     * Collapse the repeats so preview images load. Published output does not go through this.
-     */
-    public static function fixPreviewMedia(string $html): string
-    {
-        return (string) preg_replace('#(https?://[^/\s"\'<>]+)(?:/?\1)+(?=/)#', '$1', $html);
     }
 
     /** @return array<string, mixed>|null */

@@ -108,7 +108,7 @@ function wireWorkspace(sneeze, root) {
     const when = value ? new Date(value) : null;
     if (when && !Number.isNaN(when.getTime()) && when.getTime() > Date.now()) {
       scheduleNote.textContent = status === 'published'
-        ? `Scheduled. The post goes live after ${formatWhen(value)}, the next time someone opens the CMS, saves a page, or publishes.`
+        ? `Scheduled. The post goes live at ${formatWhen(value)} if a cron job runs Sneeze, otherwise the next time someone uses the studio after that.`
         : 'This date is in the future. Set the status to Published to schedule the post.';
     } else {
       scheduleNote.textContent = 'Leave empty to use the time you publish. Pick a future time to schedule the post.';

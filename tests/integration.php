@@ -256,17 +256,30 @@ foreach ($stored as &$row) { if ((int) $row['id'] === $laterId) { $row['publishe
 unset($row);
 $api->setOption('posts', $stored);
 $api->setOption('next_due', time() - 60);
-$call('GET', 'posts');
+$run = Scheduler::run('cli');
+ok(empty($run['skipped']), 'scheduler ran');
 $laterFile = '';
 foreach ($api->option('posts') as $row) { if ((int) $row['id'] === $laterId) { $laterFile = (string) ($row['file'] ?? ''); } }
 ok(str_starts_with($laterFile, 'later-' . date('Y-m-d')), 'file name uses the time it went live: ' . $laterFile);
-ok(is_file("$site/posts/$laterFile.html") && str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a due post is published when the CMS opens');
+ok(is_file("$site/posts/$laterFile.html") && str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a due post is published on the next scheduler run');
 ok((int) $api->option('next_due') === 0, 'nothing else is due');
+
+// Site search and llms.txt list the posts.
+Config::set('llms_enabled', true); Config::save();
+$api->refreshSiteFiles();
+$search = json_decode((string) file_get_contents("$site/" . SiteSearch::FILE), true);
+$searchText = json_encode($search, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+ok(str_contains($searchText, '"u":"/posts/hello-world-2024-03-01-1000.html"') && str_contains($searchText, 'Field notes'), 'site search lists CMS and hand-made posts');
+ok(!str_contains($searchText, 'Second Post'), 'site search leaves out drafts');
+$llms = is_file("$site/llms.txt") ? (string) file_get_contents("$site/llms.txt") : '';
+ok(str_contains($llms, '## Posts') && str_contains($llms, 'Hello Renamed') && str_contains($llms, '/posts.html'), 'llms.txt has a Posts section: ' . substr($llms, 0, 200));
 
 // Preview of an unsaved post in the real layout
 $preview = $call('POST', 'posts/preview', ['title' => 'Unsaved idea', 'body_markdown' => "Some **bold** text\n\n![pic](" . $bigMedia['path'] . ")", 'tags' => 'launch']);
 ok(str_contains($preview['html'], 'Unsaved idea') && str_contains($preview['html'], '<strong>bold</strong>') && str_contains($preview['html'], 'post-article'), 'post preview renders in the Post template');
 ok(!is_file("$site/posts/unsaved-idea-" . date('Y-m-d') . '.html') && count($api->option('posts')) === 5, 'preview saves nothing');
+preg_match_all('#<img[^>]+src="([^"]+)"#', $preview['html'], $imgs);
+ok($imgs[1] !== [] && !preg_match('#(https?://[^/]+)(/?\1)+#', implode(' ', $imgs[1])), 'preview image URLs are not doubled: ' . implode(' ', $imgs[1]));
 
 // Deploys send the CMS files and everything in posts/
 $deploy = Deployer::fileSet();

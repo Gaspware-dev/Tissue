@@ -1,6 +1,6 @@
 # CMS
 
-A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 4 (manifest `"api": 4`, see [Plugin-API: V2.0.0-RC1](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API:-V2.0.0-RC1)) and talks to the host only through `PluginApi`, apart from listing the file names in `posts/` (see [What the plugin API does not cover](#what-the-plugin-api-does-not-cover)).
+A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 5 (manifest `"api": 5`, see [Plugin-API-5](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-5)) and talks to the host only through `PluginApi`.
 
 ## Install
 
@@ -8,7 +8,7 @@ Zip this directory so `plugin.json` sits at the archive root, then upload that z
 
 You can also copy this directory to `sneeze/data/plugins/cms` and enable it there. The copy lives under `data/plugins`, so Update Sneeze leaves it in place.
 
-The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 4. It has no Composer dependencies. Version 1.3 of this plugin is the last one for API 1 hosts.
+The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 5. It has no Composer dependencies. Version 1.3 of this plugin is the last one for API 1 hosts.
 
 ## Posts
 
@@ -18,7 +18,7 @@ Editors and admins both get the CMS workspace, listed under Content in the studi
 
 - **Images.** **Insert image** opens the studio media library and puts `![name](uploads/…)` at the cursor. **Upload image** (or dropping or pasting image files into the body) uploads them with the studio upload queue, tags them `cms`, and inserts them. The featured image has **Library** and **Upload** buttons, and the Open Graph image a **Library** button. The post stores the image’s public `uploads/…` path, so published pages never point at the studio.
 - **Preview** shows the post as it is in the form, inside the real Post template with the saved layout options, the site header and footer, tags, and older, newer, and related posts. Nothing is saved or published.
-- **Scheduling.** Set the status to Published and pick a future publish date. The post stays off the site (no file, not on `posts.html`, not in feeds, tag pages, or the sitemap) until that time. It then goes live the next time someone opens the CMS, saves a page, or publishes anything. Sneeze’s own scheduler has no plugin hook, so a site nobody touches publishes it at the next visit rather than on the minute.
+- **Scheduling.** Set the status to Published and pick a future publish date. The post stays off the site (no file, not on `posts.html`, not in feeds, tag pages, or the sitemap) until that time. It goes live on the first run of Sneeze’s scheduler after that time (the `scheduler.run` hook): on the minute when a cron job calls Sneeze, otherwise the next time someone uses the studio.
 
 ### Files
 
@@ -71,6 +71,8 @@ The plugin does not own `sitemap.xml`. It adds `posts.html`, every published pos
 
 Drafts and scheduled posts stay out of the built-in cache and out of the static files. When a post is deleted, set back to draft, or rescheduled, the next publish replaces its file with a small redirect to `posts.html`, so old links and bookmarks still land somewhere. A tag or category with no posts left gets the same redirect, and its feed is removed. The CMS keeps a list of every file it has written (the `written_paths` option), and only ever turns those into redirects.
 
+Posts are also in Sneeze’s own site search (`search-index.json`, which the Search block reads) through `search.entries`, and in `llms.txt` under a **Posts** heading through `llms.entries`, hand-made files included. Publish posts refreshes those files with `refreshSiteFiles()`, together with the sitemap.
+
 Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving and deleting posts, and saving the design are written to the audit log as `cms.*`.
 
 ## Remote sources
@@ -87,18 +89,12 @@ Disabling the plugin stops new post publishes. The published files stay on disk 
 
 Removing the plugin’s data, or deleting the plugin, runs its uninstall step: it removes every file the CMS wrote (post pages, redirects, `posts.html` unless a Sneeze page owns it, `posts/index.json`, `posts/index.html`, `feed.xml`, and the tag and category pages and feeds). Sneeze keeps a backup of each one. Hand-made files in `posts/` are never removed. Sneeze then deletes the plugin’s options, which hold the posts. The Post and Posts templates and the CMS block types stay, since pages may use them.
 
-## What the plugin API does not cover
+## Host API used
 
-These would let the plugin drop its last direct file access or do more, but Plugin API 4 has no call for them:
-
-- **Listing site files.** `readSiteFile` reads one file, but nothing lists a folder, so the names in `posts/` still come from the site folder directly (read only, only `posts/`).
-- **llms.txt.** Core writes `llms.txt` from Sneeze pages only, with no filter, so posts are not in it.
-- **Site search.** `search-index.json` has no filter either, so posts are not in Sneeze’s own site search. `posts.html` has its own search instead.
-- **Scheduler.** Sneeze’s scheduled publishing (cron or the studio fallback) does not tell plugins when it runs, so scheduled posts go live on the next studio visit, page save, or publish.
-- **Preview media.** In preview, Sneeze rewrites a media reference twice and repeats the studio origin. The CMS previews repair the URL; Sneeze’s own page previews may show the same broken images.
+Hand-made files in `posts/` are found with `listSiteFiles()` and read with `readSiteFile()`; the plugin never touches the site folder directly. Other calls: `writeSiteFile`, `removeSiteFile`, `refreshSiteFiles`, `compileDocument`, `audit`, the media picker and upload in the studio, and the hooks `compile.context`, `compile.blocks`, `sitemap.urls`, `search.entries`, `llms.entries`, `publish.finished`, `scheduler.run`, `media.replaced`, and `deploy.files`.
 
 ## Tests
 
 `php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, and template upgrades. It does not boot Sneeze.
 
-`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 4) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling, the preview route, the deploy file set, the audit log, uninstall, and that no published file points at the studio.
+`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, the deploy file set, the audit log, uninstall, and that no published file points at the studio.
