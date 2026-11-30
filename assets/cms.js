@@ -69,7 +69,8 @@ function wireWorkspace(sneeze, root) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'event';
-      button.innerHTML = `<div class="event__details"><h3>${escapeHtml(post.title)}</h3><p>${escapeHtml(post.status)} · ${escapeHtml(post.slug)}</p></div>`;
+      const state = post.scheduled ? `Scheduled for ${formatWhen(post.published_at)}` : post.status;
+      button.innerHTML = `<div class="event__details"><h3>${escapeHtml(post.title)}</h3><p>${escapeHtml(state)} · ${escapeHtml(post.slug)}</p></div>`;
       button.addEventListener('click', () => fillPost(post));
       li.appendChild(button);
       list.appendChild(li);
@@ -88,15 +89,33 @@ function wireWorkspace(sneeze, root) {
     root.querySelector('#cms-post-author-url').value = post.author_url || '';
     root.querySelector('#cms-post-categories').value = (post.categories || []).join(', ');
     root.querySelector('#cms-post-tags').value = (post.tags || []).join(', ');
-    root.querySelector('#cms-post-published-at').value = post.published_at || '';
+    root.querySelector('#cms-post-published-at').value = toLocalInput(post.published_at);
     root.querySelector('#cms-post-seo-title').value = post.seo_title || '';
     root.querySelector('#cms-post-seo-description').value = post.seo_description || '';
     root.querySelector('#cms-post-og-image').value = post.og_image || '';
     root.querySelector('#cms-post-canonical').value = post.canonical_url || '';
     root.querySelector('#cms-post-robots').value = post.robots || 'index,follow';
-    const preview = root.querySelector('#cms-post-preview');
-    if (preview) preview.innerHTML = post.body_html || '';
+    // Render through the markdown route so library images show from the studio.
+    root.querySelector('#cms-post-markdown').dispatchEvent(new Event('input'));
+    updateScheduleNote();
   };
+
+  const scheduleNote = root.querySelector('#cms-post-schedule-note');
+  const updateScheduleNote = () => {
+    if (!scheduleNote) return;
+    const value = root.querySelector('#cms-post-published-at').value;
+    const status = root.querySelector('#cms-post-status').value;
+    const when = value ? new Date(value) : null;
+    if (when && !Number.isNaN(when.getTime()) && when.getTime() > Date.now()) {
+      scheduleNote.textContent = status === 'published'
+        ? `Scheduled. The post goes live at ${formatWhen(value)} if a cron job runs Sneeze, otherwise the next time someone uses the studio after that.`
+        : 'This date is in the future. Set the status to Published to schedule the post.';
+    } else {
+      scheduleNote.textContent = 'Leave empty to use the time you publish. Pick a future time to schedule the post.';
+    }
+  };
+  root.querySelector('#cms-post-published-at')?.addEventListener('input', updateScheduleNote);
+  root.querySelector('#cms-post-status')?.addEventListener('change', updateScheduleNote);
 
   const blankPost = () => {
     fillPost({
@@ -199,8 +218,7 @@ function wireWorkspace(sneeze, root) {
 
   root.querySelector('#cms-new-post')?.addEventListener('click', blankPost);
 
-  root.querySelector('#cms-post-form')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
+  const formPayload = () => {
     const id = root.querySelector('#cms-post-id').value;
     const payload = {
       title: root.querySelector('#cms-post-title').value,
@@ -221,11 +239,17 @@ function wireWorkspace(sneeze, root) {
       robots: root.querySelector('#cms-post-robots').value,
     };
     if (id) payload.id = Number(id);
+    return payload;
+  };
+
+  root.querySelector('#cms-post-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const payload = formPayload();
     try {
       const data = await call('posts', { method: 'POST', body: JSON.stringify(payload) });
       fillPost(data.post);
       await loadPosts();
-      note('Post saved');
+      note(data.post.scheduled ? `Post saved and scheduled for ${formatWhen(data.post.published_at)}` : 'Post saved');
     } catch (error) {
       note(error.message || 'Save failed', true);
     }
@@ -331,38 +355,167 @@ function wireWorkspace(sneeze, root) {
 
   root.querySelector('#cms-media-close')?.addEventListener('click', closeMedia);
 
-  root.querySelector('#cms-pick-featured')?.addEventListener('click', async () => {
-    mediaPick = (url) => {
-      root.querySelector('#cms-post-featured').value = url;
-    };
+  // The studio library picker (Plugin API 3). Falls back to the plugin's own list.
+  const legacyPick = () => new Promise((resolve) => {
+    mediaPick = resolve;
     const modal = root.querySelector('#cms-media');
     const list = root.querySelector('#cms-media-list');
-    if (!modal || !list) return;
+    if (!modal || !list) {
+      resolve(null);
+      return;
+    }
     list.innerHTML = '';
     modal.hidden = false;
-    try {
-      const data = await call('media');
-      const items = data.media || [];
+    call('media').then((data) => {
+      const items = (data.media || []).filter((item) => !item.type || item.type === 'image');
       if (!items.length) {
-        list.innerHTML = '<li><p class="muted">No media yet.</p></li>';
+        list.innerHTML = '<li><p class="muted">No images yet.</p></li>';
         return;
       }
       items.forEach((item) => {
-        const url = item.path || item.url || item.src || '';
         const li = document.createElement('li');
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'event';
-        button.textContent = item.filename || item.name || url || 'File';
+        button.textContent = item.filename || item.name || item.path || 'File';
         button.addEventListener('click', () => {
-          if (mediaPick) mediaPick(url);
+          const pick = mediaPick;
+          mediaPick = null;
           closeMedia();
+          if (pick) pick(item);
         });
         li.appendChild(button);
         list.appendChild(li);
       });
-    } catch (error) {
+    }).catch((error) => {
       list.innerHTML = `<li><p class="muted">${escapeHtml(error.message || 'Media unavailable')}</p></li>`;
+    });
+  });
+
+  const pickImage = async () => {
+    if (typeof sneeze.studio?.pickMedia === 'function') {
+      return sneeze.studio.pickMedia({ type: 'image' });
+    }
+    return legacyPick();
+  };
+
+  const uploadImages = async (files) => {
+    const images = Array.from(files || []).filter((file) => file.type.startsWith('image/'));
+    if (!images.length) return [];
+    if (typeof sneeze.studio?.uploadMedia !== 'function') {
+      throw new Error('Uploading here needs a newer Sneeze. Upload in Media, then pick the image from the library.');
+    }
+    note(images.length === 1 ? 'Uploading image…' : `Uploading ${images.length} images…`);
+    const items = await sneeze.studio.uploadMedia(images, { tags: ['cms'] });
+    note(items.length === 1 ? 'Image uploaded' : `${items.length} images uploaded`);
+    return items || [];
+  };
+
+  // Media items carry the public path (uploads/…), which the published pages use.
+  const mediaPath = (item) => (item && (item.path || item.url || item.src)) || '';
+
+  const markdownImage = (item) => {
+    const name = item.alt || item.title || String(item.filename || 'image').replace(/\.[a-z0-9]+$/i, '');
+    return `![${name.replace(/[[\]]/g, '')}](${mediaPath(item).replace(/ /g, '%20')})`;
+  };
+
+  const markdown = root.querySelector('#cms-post-markdown');
+  const insertMarkdown = (text) => {
+    if (!markdown) return;
+    const start = markdown.selectionStart ?? markdown.value.length;
+    const end = markdown.selectionEnd ?? start;
+    const before = markdown.value.slice(0, start);
+    const pad = before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
+    markdown.setRangeText(`${pad}${text}\n`, start, end, 'end');
+    markdown.focus();
+    markdown.dispatchEvent(new Event('input'));
+  };
+
+  const insertUploaded = async (files) => {
+    try {
+      const items = await uploadImages(files);
+      if (items.length) insertMarkdown(items.map(markdownImage).join('\n\n'));
+    } catch (error) {
+      note(error.message || 'Upload failed', true);
+    }
+  };
+
+  const wirePick = (buttonId, inputId) => {
+    root.querySelector(buttonId)?.addEventListener('click', async () => {
+      try {
+        const item = await pickImage();
+        if (item) root.querySelector(inputId).value = mediaPath(item);
+      } catch (error) {
+        note(error.message || 'Media unavailable', true);
+      }
+    });
+  };
+  wirePick('#cms-pick-featured', '#cms-post-featured');
+  wirePick('#cms-pick-og', '#cms-post-og-image');
+
+  const featuredFile = root.querySelector('#cms-upload-featured-file');
+  root.querySelector('#cms-upload-featured')?.addEventListener('click', () => featuredFile?.click());
+  featuredFile?.addEventListener('change', async () => {
+    try {
+      const [item] = await uploadImages(featuredFile.files);
+      if (item) root.querySelector('#cms-post-featured').value = mediaPath(item);
+    } catch (error) {
+      note(error.message || 'Upload failed', true);
+    } finally {
+      featuredFile.value = '';
+    }
+  });
+
+  root.querySelector('#cms-insert-image')?.addEventListener('click', async () => {
+    try {
+      const item = await pickImage();
+      if (item) insertMarkdown(markdownImage(item));
+    } catch (error) {
+      note(error.message || 'Media unavailable', true);
+    }
+  });
+  const bodyFile = root.querySelector('#cms-upload-image-file');
+  root.querySelector('#cms-upload-image')?.addEventListener('click', () => bodyFile?.click());
+  bodyFile?.addEventListener('change', async () => {
+    await insertUploaded(bodyFile.files);
+    bodyFile.value = '';
+  });
+  const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
+  markdown?.addEventListener('dragover', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    markdown.classList.add('is-dropping');
+  });
+  markdown?.addEventListener('dragleave', () => markdown.classList.remove('is-dropping'));
+  markdown?.addEventListener('drop', (event) => {
+    markdown.classList.remove('is-dropping');
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    insertUploaded(event.dataTransfer.files);
+  });
+  markdown?.addEventListener('paste', (event) => {
+    const files = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    insertUploaded(files);
+  });
+
+  // Preview the post as it is in the form, in the real Post template.
+  const previewModal = root.querySelector('#cms-post-preview-modal');
+  const previewFrame = root.querySelector('#cms-preview-frame');
+  root.querySelector('#cms-preview-close')?.addEventListener('click', () => {
+    if (previewModal) previewModal.hidden = true;
+  });
+  previewModal?.addEventListener('click', (event) => {
+    if (event.target === previewModal) previewModal.hidden = true;
+  });
+  root.querySelector('#cms-preview-post')?.addEventListener('click', async () => {
+    try {
+      const data = await call('posts/preview', { method: 'POST', body: JSON.stringify(formPayload()) });
+      if (previewFrame) previewFrame.srcdoc = data.html || '';
+      if (previewModal) previewModal.hidden = false;
+    } catch (error) {
+      note(error.message || 'Preview failed', true);
     }
   });
 
@@ -454,7 +607,15 @@ function wireDesign(root, call, note) {
 
   const renderOptions = () => {
     optionsHost.innerHTML = '';
-    state.schema.filter((option) => option.kind === kind).forEach((option) => {
+    let sharedHeading = false;
+    state.schema.filter((option) => option.kind === kind || option.kind === 'both').forEach((option) => {
+      if (option.kind === 'both' && !sharedHeading) {
+        sharedHeading = true;
+        const heading = document.createElement('h5');
+        heading.className = 'cms-design__group';
+        heading.textContent = 'Dates and reading time (both pages)';
+        optionsHost.appendChild(heading);
+      }
       const wrap = document.createElement('div');
       const id = `cms-design-opt-${option.key}`;
       let input;
@@ -484,6 +645,11 @@ function wireDesign(root, call, note) {
         } else if (option.type === 'textarea') {
           input = document.createElement('textarea');
           input.rows = 2;
+        } else if (option.type === 'number') {
+          input = document.createElement('input');
+          input.type = 'number';
+          if (option.min !== undefined) input.min = option.min;
+          if (option.max !== undefined) input.max = option.max;
         } else {
           input = document.createElement('input');
           input.type = 'text';
@@ -499,7 +665,7 @@ function wireDesign(root, call, note) {
         }
       }
       const update = () => {
-        options[option.key] = option.type === 'checkbox' ? input.checked : input.value;
+        options[option.key] = option.type === 'checkbox' ? input.checked : (option.type === 'number' ? Number(input.value || 0) : input.value);
         setDirty('options', true);
         schedulePreview(option.type === 'checkbox' || option.type === 'select' ? 0 : 300);
       };
@@ -864,4 +1030,16 @@ function escapeHtml(value) {
     '"': '&quot;',
     "'": '&#39;',
   }[ch]));
+}
+
+// "2026-11-30 14:05:00" from the server, as a datetime-local value.
+function toLocalInput(value) {
+  const match = String(value || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+  return match ? `${match[1]}T${match[2]}` : '';
+}
+
+function formatWhen(value) {
+  const date = new Date(String(value || '').replace(' ', 'T'));
+  if (Number.isNaN(date.getTime())) return String(value || '');
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }

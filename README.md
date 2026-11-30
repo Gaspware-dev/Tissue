@@ -1,6 +1,6 @@
 # CMS
 
-A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, `feed.xml`, and `sitemap.xml`. It targets the Sneeze v2.0.0-rc.1 plugin API (manifest `api: 1`, see [Plugin-API: V2.0.0-RC1](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API:-V2.0.0-RC1)) and talks to the host only through `PluginApi`.
+A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 5 (manifest `"api": 5`, see [Plugin-API-5](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-5)) and talks to the host only through `PluginApi`.
 
 ## Install
 
@@ -8,19 +8,27 @@ Zip this directory so `plugin.json` sits at the archive root, then upload that z
 
 You can also copy this directory to `sneeze/data/plugins/cms` and enable it there. The copy lives under `data/plugins`, so Update Sneeze leaves it in place.
 
-The plugin needs PHP 8.2 or newer and Sneeze 2.0.0-rc.1 or newer. It has no Composer dependencies.
+The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 5. It has no Composer dependencies. Version 1.3 of this plugin is the last one for API 1 hosts.
 
 ## Posts
 
-Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, Markdown body, excerpt, featured image, author, categories, tags, publish time, and SEO fields. Saving turns the Markdown into HTML and stores the post in this plugin’s options.
+Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, Markdown body, excerpt, featured image, author, categories, tags, publish date, and SEO fields. Saving turns the Markdown into HTML and stores the post in this plugin’s options.
+
+### Writing
+
+- **Images.** **Insert image** opens the studio media library and puts `![name](uploads/…)` at the cursor. **Upload image** (or dropping or pasting image files into the body) uploads them with the studio upload queue, tags them `cms`, and inserts them. The featured image has **Library** and **Upload** buttons, and the Open Graph image a **Library** button. The post stores the image’s public `uploads/…` path, so published pages never point at the studio.
+- **Preview** shows the post as it is in the form, inside the real Post template with the saved layout options, the site header and footer, tags, and older, newer, and related posts. Nothing is saved or published.
+- **Scheduling.** Set the status to Published and pick a future publish date. The post stays off the site (no file, not on `posts.html`, not in feeds, tag pages, or the sitemap) until that time. It goes live on the first run of Sneeze’s scheduler after that time (the `scheduler.run` hook): on the minute when a cron job calls Sneeze, otherwise the next time someone uses the studio.
 
 ### Files
 
-A post gets its file name the first time it is published: `posts/{title}-{YYYY-MM-DD-HHMM}.html`, from the title and the publish time, for example `posts/hello-world-2026-11-30-0937.html`. A number is added if that name is taken. The name never changes after that, so renaming a post or changing its slug keeps its URL. Posts published before version 1.1.0 keep their old `posts/{slug}.html` name.
+A post gets its file name the first time it goes live: `posts/{title}-{YYYY-MM-DD-HHMM}.html`, from the title and the publish time, for example `posts/hello-world-2026-11-30-0937.html`. A number is added if that name is taken. The name never changes after that, so renaming a post or changing its slug keeps its URL. Posts published before version 1.1.0 keep their old `posts/{slug}.html` name.
 
-`posts.html` at the site root lists every published post. It is rendered with the full list at publish time, so it works without JavaScript and for search engines. Its script then loads `posts/index.json` and redraws the list from it, so the page always shows what the last publish wrote to `posts/`. `posts.html?tag=launch` and `posts.html?category=news` filter the list. The old `posts/index.html` is now a redirect to `posts.html`. If a Sneeze page with slug `posts` exists, that page keeps `posts.html` and the CMS does not overwrite it.
+`posts.html` at the site root lists every published post. It is rendered with the full list at publish time, so it works without JavaScript and for search engines. Its script then loads `posts/index.json` and redraws the list from it, so the page always shows what the last publish wrote to `posts/`. The script adds a search box (titles, excerpts, authors, tags, and the first 2,000 characters of each post, all in the visitor’s browser) and shows the list a page at a time with a **Show more** button. `?q=`, `?tag=`, and `?category=` in the URL search and filter it.
 
-Everything the plugin publishes is a plain static file: post HTML, `posts.html` with an inline script, `posts/index.json`, `feed.xml`, and images in the published asset folder (small images are inlined). Nothing calls the studio, so deleting the `sneeze/` folder leaves posts, the list, the feed, and the sitemap working.
+Each tag and category gets its own page and RSS feed: `posts/tag/{tag}.html` and `posts/tag/{tag}.xml`, `posts/category/{category}.html` and `.xml`. They use the same Posts template, list only that tag’s posts, and are in the sitemap. Tags on post pages link to them. Turn them off in Post design to link tags to `posts.html?tag=…` instead. The old `posts/index.html` is now a redirect to `posts.html`. If a Sneeze page with slug `posts` exists, that page keeps `posts.html` and the CMS does not overwrite it.
+
+Everything the plugin publishes is a plain static file: post HTML, `posts.html` and the tag pages with an inline script, `posts/index.json`, the feeds, and images in the published asset folder (small images are inlined). Nothing calls the studio, so deleting the `sneeze/` folder leaves posts, the list, the feed, and the sitemap working.
 
 ### Hand-made files in posts/
 
@@ -36,13 +44,13 @@ For each file it reads:
 
 A file with `<meta name="robots" content="noindex">` is not listed. Neither is `posts/index.html`, or any file the CMS wrote, including files of posts that were since unpublished or deleted.
 
-The Posts tab shows the files it found under **Other files in posts/**. A file added after the last publish appears once you publish again. Without Sneeze (after deleting `sneeze/`), nothing rescans the folder, so a new file only shows on `posts.html` if you add it to `posts/index.json` yourself. The JSON is a plain list of `{title, href, excerpt, published_at, image, author, categories, tags}`.
+The Posts tab shows the files it found under **Other files in posts/**. A file added after the last publish appears once you publish again. Without Sneeze (after deleting `sneeze/`), nothing rescans the folder, so a new file only shows on `posts.html` if you add it to `posts/index.json` yourself. The JSON is a plain list of `{title, href, excerpt, published_at, date, datetime, reading_time, image, author, categories, tags, text}`; only `title` and `href` are required.
 
 ### Designing post pages
 
 Open the CMS workspace and choose **Post design** (admins only, like the Library). It has two pages to design: **Post page**, the layout of every post file, and **Post list**, which is `posts.html`.
 
-- **Layout options** cover the common changes without code. For a post page: text width, a link back to the list and its text, author and date, featured image, categories and tags. For the list: heading, intro text, a list, grid, or cards layout, and which of images, dates, authors, and excerpts to show.
+- **Layout options** cover the common changes without code. For a post page: text width, a link back to the list and its text, author and date, reading time, featured image, categories and tags, links to the older and newer post and their labels, and related posts and their heading. For the list: heading, intro text, a list, grid, or cards layout, which of images, dates, reading time, authors, and excerpts to show, the search box and its text, how many posts show before **Show more**, the text when nothing is found, and whether tags and categories get their own pages (with their headings). Both pages share the date format (30 November 2026, November 30, 2026, 30. november 2026, 30.11.2026, or 2026-11-30, with or without the time) and the reading time text (`{n} min read`).
 - **The preview** beside the options updates as you change them. Pick which published post to preview with, and switch between desktop and mobile width. With nothing published yet, it uses a sample post.
 - **Edit the template code** opens the HTML, CSS, and script of the same template, with a list of fields you can click to insert at the cursor (`{{post.title}}`, `{{{post.body}}}`, the `{{#each posts}}` loop, and so on). The preview follows your typing.
 - **Save** stores the options and any code changes. **Save and publish posts** also rewrites every post file and `posts.html`. **Reset this template to the default** brings back the built-in template.
@@ -51,15 +59,21 @@ The options are read by the default templates through `{{cms.…}}` fields. If a
 
 The two templates are still ordinary Sneeze templates named Post and Posts, so they also appear in the Library. A template that still matches an earlier built-in default is upgraded automatically when the plugin updates. One you have edited is left alone.
 
-On `posts.html`, the script redraws the element with `data-cms-posts="{{posts_json}}"` from `posts/index.json`, using `<template data-cms-post-item>` as the shape of one item (`data-cms-field` is `title`, `image`, `date`, `author`, or `excerpt`). Remove either and the list stays as rendered at publish time.
+On `posts.html` and the tag pages, the script redraws the element with `data-cms-posts="{{listing.json}}"` from `posts/index.json`, keeping only posts with its `data-cms-tag` or `data-cms-category`, using `<template data-cms-post-item>` as the shape of one item (`data-cms-field` is `title`, `image`, `date`, `reading_time`, `author`, or `excerpt`). `data-cms-search`, `data-cms-more`, and `data-cms-page-size` wire the search box and paging. Remove `data-cms-posts` or the template and the list stays as rendered at publish time. Templates from before 2.0 keep working on `posts.html`; on tag pages they show the list as rendered.
+
+Post pages get `{{post.date}}`, `{{post.datetime}}`, `{{post.reading_time}}`, `{{#each post.tag_links}}` and `{{#each post.category_links}}` (`{{name}}`, `{{href}}`), `{{post.older}}` and `{{post.newer}}` (`{{post.older.title}}`, `{{post.older.href}}`), and `{{#each post.related}}`: up to three posts that share the most tags and categories, then the newest. The list gets `{{listing.heading}}`, `{{listing.is_term}}`, and `{{listing.feed}}`, and every item in `{{#each posts}}` has `{{date}}`, `{{datetime}}`, and `{{reading_time}}`.
 
 ### Publishing
 
-Publish posts writes every post file, then `posts/index.json`, `posts.html`, the `posts/index.html` redirect, and `feed.xml`, then rewrites `sitemap.xml`. Publishing the whole site or a single page writes the same files.
+Publish posts writes every post file, then `posts/index.json`, `posts.html`, the `posts/index.html` redirect, `feed.xml`, and the tag and category pages and feeds, then rewrites `sitemap.xml`. Publishing the whole site or a single page writes the same files.
 
-The plugin does not own `sitemap.xml`. It adds `posts.html` and every published post to the host sitemap through the `sitemap.urls` filter, so every sitemap Sneeze writes (publish, publish all, archive, delete, rollback) keeps the posts, and archived pages stay out.
+The plugin does not own `sitemap.xml`. It adds `posts.html`, every published post, and the tag and category pages to the host sitemap through the `sitemap.urls` filter, so every sitemap Sneeze writes (publish, publish all, archive, delete, rollback) keeps the posts, and archived pages stay out.
 
-Drafts stay out of the built-in cache and out of the static files. Deleting a post, or setting it back to draft, leaves its HTML file in place.
+Drafts and scheduled posts stay out of the built-in cache and out of the static files. When a post is deleted, set back to draft, or rescheduled, the next publish replaces its file with a small redirect to `posts.html`, so old links and bookmarks still land somewhere. A tag or category with no posts left gets the same redirect, and its feed is removed. The CMS keeps a list of every file it has written (the `written_paths` option), and only ever turns those into redirects.
+
+Posts are also in Sneeze’s own site search (`search-index.json`, which the Search block reads) through `search.entries`, and in `llms.txt` under a **Posts** heading through `llms.entries`, hand-made files included. Publish posts refreshes those files with `refreshSiteFiles()`, together with the sitemap.
+
+Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving and deleting posts, and saving the design are written to the audit log as `cms.*`.
 
 ## Remote sources
 
@@ -71,10 +85,16 @@ The CMS panel under the Write tab binds the selected block. A CMS list block cho
 
 ## Disable and delete
 
-Disabling the plugin stops new post publishes. The last post HTML and feed stay on disk. The next sitemap Sneeze writes no longer lists the posts. Deleting the plugin in the studio deletes its `plugin_options`.
+Disabling the plugin stops new post publishes. The published files stay on disk and keep working. The next sitemap Sneeze writes no longer lists the posts.
+
+Removing the plugin’s data, or deleting the plugin, runs its uninstall step: it removes every file the CMS wrote (post pages, redirects, `posts.html` unless a Sneeze page owns it, `posts/index.json`, `posts/index.html`, `feed.xml`, and the tag and category pages and feeds). Sneeze keeps a backup of each one. Hand-made files in `posts/` are never removed. Sneeze then deletes the plugin’s options, which hold the posts. The Post and Posts templates and the CMS block types stay, since pages may use them.
+
+## Host API used
+
+Hand-made files in `posts/` are found with `listSiteFiles()` and read with `readSiteFile()`; the plugin never touches the site folder directly. Other calls: `writeSiteFile`, `removeSiteFile`, `refreshSiteFiles`, `compileDocument`, `audit`, the media picker and upload in the studio, and the hooks `compile.context`, `compile.blocks`, `sitemap.urls`, `search.entries`, `llms.entries`, `publish.finished`, `scheduler.run`, `media.replaced`, and `deploy.files`.
 
 ## Tests
 
-`php tests/run.php` checks the Markdown subset, JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output for two posts, and the `sitemap.urls` merge. It does not boot Sneeze.
+`php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, and template upgrades. It does not boot Sneeze.
 
-`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout with a throwaway SQLite database and site folder. It checks the studio contributions, saves posts through the plugin routes, runs a full publish, archives a page, and checks the post files, feed, and sitemap.
+`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, the deploy file set, the audit log, uninstall, and that no published file points at the studio.

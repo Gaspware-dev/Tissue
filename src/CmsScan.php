@@ -120,6 +120,7 @@ class CmsScan
             'author_name' => $meta('author') ?: $meta('article:author'),
             'categories' => self::labels($metas['article:section'] ?? []),
             'tags' => self::labels($tags),
+            'body_text' => mb_substr($text('(//article | //main | //body)[1]'), 0, 20000),
             'status' => 'published',
             'published_at' => $published,
             'updated_at' => $updated,

@@ -264,3 +264,44 @@
 @media (max-width: 800px) {
   .cms-posts-layout { grid-template-columns: 1fr; }
 }
+
+.cms-md-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  align-items: center;
+  margin-bottom: .4rem;
+}
+
+.cms-md-tools .muted { font-size: .85rem; }
+
+#cms-post-markdown.is-dropping {
+  outline: 2px dashed var(--color-accent, #3b6fd8);
+  outline-offset: 2px;
+}
+
+.cms-preview__panel {
+  width: min(72rem, 100%);
+  height: min(88vh, 60rem);
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cms-preview__panel .cms-media__bar { gap: 1rem; }
+.cms-preview__panel .cms-media__bar .muted { margin-right: auto; font-size: .85rem; }
+
+#cms-preview-frame {
+  flex: 1;
+  width: 100%;
+  border: 1px solid var(--color-border, #d7d2c8);
+  border-radius: var(--radius-md, 8px);
+  background: #fff;
+}
+
+.cms-design__group {
+  margin: 1.25rem 0 .5rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--color-border, #d7d2c8);
+}
