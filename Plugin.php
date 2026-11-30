@@ -111,6 +111,19 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         ]);
     }
 
+    /**
+     * Changes whenever the studio code changes. cms.js imports the real code
+     * with it in the URL, because the studio caches plugin assets for an hour
+     * and a stale script would not match the fresh workspace HTML.
+     */
+    private function build(): string
+    {
+        $manifest = json_decode((string) @file_get_contents(__DIR__ . '/plugin.json'), true);
+        $version = is_array($manifest) ? (string) ($manifest['version'] ?? '') : '';
+        $stamp = @filemtime(__DIR__ . '/assets/cms-app.js');
+        return $version . '-' . ($stamp === false ? '0' : (string) $stamp);
+    }
+
     /** Runs after an admin enables the plugin: make sure the templates and block types exist. */
     public function onEnable(PluginApi $api): void
     {
@@ -287,7 +300,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $id = (int) ($query['id'] ?? 0);
             if ($id > 0) {
                 $post = $this->findById($store->posts(), $id);
-                return $post ? ['post' => $this->withSchedule($post)] : $this->fail('Post not found');
+                return $post ? ['post' => $this->forEditor($api, $post)] : $this->fail('Post not found');
             }
             return ['posts' => array_map([$this, 'withSchedule'], $this->sortedPosts($store->posts()))];
         });
@@ -424,6 +437,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'id' => (int) $user['id'],
                 'username' => (string) $user['username'],
                 'role' => (string) $user['role'],
+                'build' => $this->build(),
             ];
         });
 
@@ -460,7 +474,45 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->applyBindings($api, $store, (int) $builtin['id']);
         $this->refreshNextDue($api);
         $api->audit($replaced ? 'post_updated' : 'post_created', (string) $record['title']);
-        return ['post' => $this->withSchedule($record)];
+        return ['post' => $this->forEditor($api, $record)];
+    }
+
+    /**
+     * A post for the edit form: body_editor is the body with library images pointing at the
+     * studio, so the rich text editor can show them.
+     *
+     * @param array<string, mixed> $post
+     * @return array<string, mixed>
+     */
+    private function forEditor(PluginApi $api, array $post): array
+    {
+        $post = $this->withSchedule($post);
+        $post['body_editor'] = $this->studioImages($api, (string) ($post['body_html'] ?? ''));
+        return $post;
+    }
+
+    /**
+     * Turn studio media URLs (http://…/api/media/file/12) back into the image's public
+     * uploads/ path before a body is stored, so posts never depend on the studio.
+     */
+    private function libraryPaths(PluginApi $api, string $html): string
+    {
+        $pattern = '#(?:https?://[^\s"\'<>]*?)?/?(?:[^\s"\'<>]*?/)?api/media/file/(\d+)(?![\d])(?:\?[^\s"\'<>]*)?#';
+        if (!preg_match_all($pattern, $html, $found)) {
+            return $html;
+        }
+        $paths = [];
+        $ids = array_values(array_unique(array_map('intval', $found[1])));
+        foreach (array_chunk($ids, 500) as $chunk) {
+            foreach ($api->media(['ids' => $chunk, 'limit' => 500]) as $item) {
+                $paths[(int) $item['id']] = (string) ($item['path'] ?? '');
+            }
+        }
+        return (string) preg_replace_callback(
+            $pattern,
+            static fn (array $m): string => ($paths[(int) $m[1]] ?? '') !== '' ? $paths[(int) $m[1]] : $m[0],
+            $html
+        );
     }
 
     /**
@@ -501,6 +553,16 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
         }
 
+        // The post form sends HTML from the rich text editor. Markdown is still accepted from
+        // older callers and for posts written before the editor.
+        if (array_key_exists('body_html', $body) && is_string($body['body_html'])) {
+            $bodyMarkdown = '';
+            $bodyHtml = $api->cleanHtml($this->libraryPaths($api, $body['body_html']));
+        } else {
+            $bodyMarkdown = (string) ($body['body_markdown'] ?? '');
+            $bodyHtml = $api->cleanHtml(CmsMarkdown::toHtml($bodyMarkdown));
+        }
+
         $status = ($body['status'] ?? 'draft') === 'published' ? 'published' : 'draft';
         $excerpt = trim((string) ($body['excerpt'] ?? ''));
         $featured = trim((string) ($body['featured_image'] ?? ''));
@@ -535,8 +597,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'title' => $title,
             'slug' => $slug,
             'file' => $file === '' ? null : $file,
-            'body_markdown' => (string) ($body['body_markdown'] ?? ''),
-            'body_html' => $api->cleanHtml(CmsMarkdown::toHtml((string) ($body['body_markdown'] ?? ''))),
+            'body_markdown' => $bodyMarkdown,
+            'body_html' => $bodyHtml,
             'excerpt' => $excerpt,
             'featured_image' => $featured,
             'author_name' => trim((string) ($body['author_name'] ?? '')),
@@ -1624,7 +1686,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     }
 
     /**
-     * Body HTML for the Markdown preview in the post form: library images (stored by their
+     * Body HTML for the post editor: library images (stored by their
      * public uploads/ path) point at the studio so they show before anything is published.
      */
     private function studioImages(PluginApi $api, string $html): string
@@ -1785,16 +1847,17 @@ CSS,
         <div class="contact-form__field"><label for="cms-post-status">Status</label>
           <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
         </div>
-        <div class="contact-form__field"><label for="cms-post-markdown">Body (Markdown)</label>
+        <div class="contact-form__field"><label for="cms-post-body">Body</label>
           <div class="cms-md-tools">
             <button type="button" class="btn btn--ghost btn--sm" id="cms-insert-image">Insert image</button>
             <button type="button" class="btn btn--ghost btn--sm" id="cms-upload-image">Upload image</button>
             <input type="file" id="cms-upload-image-file" accept="image/*" multiple hidden>
             <span class="muted">or drop or paste images into the text</span>
           </div>
-          <textarea id="cms-post-markdown" rows="14"></textarea>
+          <div class="quill-field cms-body-editor" id="cms-body-editor" hidden></div>
+          <textarea id="cms-post-body" class="code-textarea" rows="14" spellcheck="false" placeholder="&lt;p&gt;Write the post here.&lt;/p&gt;"></textarea>
+          <small class="muted" id="cms-post-body-note" hidden>The text editor is off in Settings, so the body is edited as HTML.</small>
         </div>
-        <div class="contact-form__field"><label>Markdown preview</label><div class="cms-md-preview prose" id="cms-post-preview"></div></div>
         <div class="contact-form__field"><label for="cms-post-excerpt">Excerpt</label><textarea id="cms-post-excerpt" rows="3"></textarea></div>
         <div class="contact-form__field"><label for="cms-post-featured">Featured image</label>
           <div class="cms-image-field"><input type="text" id="cms-post-featured" placeholder="uploads/…"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button><button type="button" class="btn btn--ghost btn--sm" id="cms-upload-featured">Upload</button><input type="file" id="cms-upload-featured-file" accept="image/*" hidden></div>

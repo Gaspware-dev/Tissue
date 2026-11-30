@@ -45,13 +45,6 @@
 
 .cms-image-field input { flex: 1; }
 
-.cms-md-preview {
-  border: 1px solid var(--color-border, #d7d2c8);
-  border-radius: var(--radius-md, 8px);
-  padding: .75rem 1rem;
-  min-height: 4.5rem;
-  background: var(--color-paper, #fff);
-}
 
 .cms-entries {
   max-height: 24rem;
@@ -275,7 +268,7 @@
 
 .cms-md-tools .muted { font-size: .85rem; }
 
-#cms-post-markdown.is-dropping {
+#cms-post-body.is-dropping {
   outline: 2px dashed var(--color-accent, #3b6fd8);
   outline-offset: 2px;
 }
@@ -305,3 +298,7 @@
   padding-top: .75rem;
   border-top: 1px solid var(--color-border, #d7d2c8);
 }
+
+.cms-body-editor .ql-container.ql-snow { min-height: 18rem; }
+.cms-body-editor .ql-editor { min-height: 18rem; }
+.cms-body-editor .ql-editor img { max-width: 100%; height: auto; }

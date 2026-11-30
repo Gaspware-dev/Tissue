@@ -281,6 +281,24 @@ ok(!is_file("$site/posts/unsaved-idea-" . date('Y-m-d') . '.html') && count($api
 preg_match_all('#<img[^>]+src="([^"]+)"#', $preview['html'], $imgs);
 ok($imgs[1] !== [] && !preg_match('#(https?://[^/]+)(/?\1)+#', implode(' ', $imgs[1])), 'preview image URLs are not doubled: ' . implode(' ', $imgs[1]));
 
+// The Quill body: images inserted from the studio are stored by their public path.
+$bigId = (int) $bigMedia['id'];
+$quillHtml = '<p>From <strong>Quill</strong></p><p><img src="https://studio.example/sneeze/api/media/file/' . $bigId . '?w=320" alt="big"></p>'
+    . '<p><img src="api/media/file/' . $bigId . '"><img src="/api/media/file/999999" alt="gone"></p>';
+$r = $call('POST', 'posts', ['title' => 'Quill body', 'status' => 'draft', 'body_html' => $quillHtml]);
+$quillPost = $r['post'] ?? [];
+$stored = (string) ($quillPost['body_html'] ?? '');
+ok(substr_count($stored, 'src="' . $bigMedia['path'] . '"') === 2 && !str_contains($stored, 'studio.example'), 'body_html keeps library images by public path: ' . $stored);
+ok(str_contains($stored, '<strong>Quill</strong>') && ($quillPost['body_markdown'] ?? null) === '', 'body_html is saved as HTML, not Markdown');
+ok(str_contains($stored, '/api/media/file/999999'), 'an image that is not in the library is left as it was');
+ok(str_contains((string) ($quillPost['body_editor'] ?? ''), 'api/media/file/' . $bigId), 'the editor gets studio URLs so images show: ' . ($quillPost['body_editor'] ?? ''));
+$again = $call('GET', 'posts', [], ['id' => (string) $quillPost['id']]);
+ok(($again['post']['body_editor'] ?? '') === ($quillPost['body_editor'] ?? null), 'opening a post gives the same editor body');
+$call('DELETE', 'posts', [], ['id' => (string) $quillPost['id']]);
+ok(count($api->option('posts')) === 5, 'Quill test post removed');
+$build = (new ReflectionMethod(CmsPlugin::class, 'build'))->invoke(new CmsPlugin());
+ok(preg_match('/^\d+\.\d+\.\d+-\d+$/', $build) === 1, 'studio script build id: ' . $build);
+
 // Deploys send the CMS files and everything in posts/
 $deploy = Deployer::fileSet();
 foreach (['posts.html', 'posts/index.json', 'feed.xml', 'posts/tag/launch.html', 'posts/tag/launch.xml', 'posts/field-notes.html', 'posts/second-post-2024-04-02-1405.html', "posts/$laterFile.html"] as $path) {

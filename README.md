@@ -1,6 +1,6 @@
 # CMS
 
-A Sneeze plugin for Markdown posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 5 (manifest `"api": 5`, see [Plugin-API-5](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-5)) and talks to the host only through `PluginApi`.
+A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 5 (manifest `"api": 5`, see [Plugin-API-5](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-5)) and talks to the host only through `PluginApi`.
 
 ## Install
 
@@ -12,11 +12,13 @@ The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 5. It has 
 
 ## Posts
 
-Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, Markdown body, excerpt, featured image, author, categories, tags, publish date, and SEO fields. Saving turns the Markdown into HTML and stores the post in this plugin’s options.
+Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, body, excerpt, featured image, author, categories, tags, publish date, and SEO fields. Posts are stored in this plugin’s options.
+
+The body is written in the same text editor as the rest of the studio (Quill), and the code in Post design and the source field mapping use the studio’s code editor (CodeMirror). Both follow the studio’s **Visual editors** setting: with it off, the body is a plain HTML box and code is edited in plain text boxes. Posts written in Markdown by earlier versions open in the text editor and are saved as HTML from then on.
 
 ### Writing
 
-- **Images.** **Insert image** opens the studio media library and puts `![name](uploads/…)` at the cursor. **Upload image** (or dropping or pasting image files into the body) uploads them with the studio upload queue, tags them `cms`, and inserts them. The featured image has **Library** and **Upload** buttons, and the Open Graph image a **Library** button. The post stores the image’s public `uploads/…` path, so published pages never point at the studio.
+- **Images.** **Insert image** (or the image button in the editor toolbar) opens the studio media library and puts the image at the cursor. **Upload image**, or dropping or pasting image files into the body, uploads them with the studio upload queue, tags them `cms`, and inserts them. Images show in the editor straight away. The featured image has **Library** and **Upload** buttons, and the Open Graph image a **Library** button. The post stores the image’s public `uploads/…` path, so published pages never point at the studio.
 - **Preview** shows the post as it is in the form, inside the real Post template with the saved layout options, the site header and footer, tags, and older, newer, and related posts. Nothing is saved or published.
 - **Scheduling.** Set the status to Published and pick a future publish date. The post stays off the site (no file, not on `posts.html`, not in feeds, tag pages, or the sitemap) until that time. It goes live on the first run of Sneeze’s scheduler after that time (the `scheduler.run` hook): on the minute when a cron job calls Sneeze, otherwise the next time someone uses the studio.
 
@@ -91,10 +93,13 @@ Removing the plugin’s data, or deleting the plugin, runs its uninstall step: i
 
 ## Host API used
 
+The studio script `assets/cms.js` is a small loader that imports `assets/cms-app.js` with the plugin version in the URL. The studio serves plugin assets with an hour of browser caching and no version, so without this a browser could keep running the previous version’s script against the new workspace after an update. The editors come from the studio page itself: `window.Quill`, `window.CodeMirror`, and the studio’s own `editors.js` module for the Visual editors setting. The plugin API does not expose these, so the plugin finds `editors.js` next to the studio’s `admin.js`, and falls back to plain text boxes if it is not there.
+
+
 Hand-made files in `posts/` are found with `listSiteFiles()` and read with `readSiteFile()`; the plugin never touches the site folder directly. Other calls: `writeSiteFile`, `removeSiteFile`, `refreshSiteFiles`, `compileDocument`, `audit`, the media picker and upload in the studio, and the hooks `compile.context`, `compile.blocks`, `sitemap.urls`, `search.entries`, `llms.entries`, `publish.finished`, `scheduler.run`, `media.replaced`, and `deploy.files`.
 
 ## Tests
 
 `php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, and template upgrades. It does not boot Sneeze.
 
-`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, the deploy file set, the audit log, uninstall, and that no published file points at the studio.
+`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, saving a body from the text editor (library images stored by their public path), the deploy file set, the audit log, uninstall, and that no published file points at the studio.
