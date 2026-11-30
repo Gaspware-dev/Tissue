@@ -30,15 +30,28 @@ function wireWorkspace(sneeze, root) {
     return data;
   };
 
+  let design = null;
+  const showTab = (name) => {
+    root.querySelectorAll('#cms-tabs button').forEach((item) => {
+      item.classList.toggle('is-active', item.dataset.cmsTab === name);
+    });
+    root.querySelectorAll('.cms-panel').forEach((panel) => {
+      panel.classList.toggle('is-active', panel.id === `cms-panel-${name}`);
+    });
+    if (name === 'design' && design) design.open();
+  };
+
   root.querySelector('#cms-tabs')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-cms-tab]');
     if (!button || button.hidden) return;
-    root.querySelectorAll('#cms-tabs button').forEach((item) => {
-      item.classList.toggle('is-active', item === button);
-    });
-    root.querySelectorAll('.cms-panel').forEach((panel) => {
-      panel.classList.toggle('is-active', panel.id === `cms-panel-${button.dataset.cmsTab}`);
-    });
+    showTab(button.dataset.cmsTab);
+  });
+
+  root.addEventListener('click', (event) => {
+    const link = event.target.closest('[data-cms-goto]');
+    if (!link) return;
+    event.preventDefault();
+    showTab(link.dataset.cmsGoto);
   });
 
   const setAdmin = (isAdmin) => {
@@ -339,8 +352,333 @@ function wireWorkspace(sneeze, root) {
   blankPost();
   call('me').then((me) => {
     setAdmin(me.role === 'admin');
+    if (me.role === 'admin') design = wireDesign(root, call, note);
     return loadPosts().then(() => (me.role === 'admin' ? loadSources() : null));
   }).catch((error) => note(error.message || 'CMS failed to load', true));
+}
+
+function wireDesign(root, call, note) {
+  const panel = root.querySelector('#cms-panel-design');
+  const frame = root.querySelector('#cms-design-frame');
+  const optionsHost = root.querySelector('#cms-design-options');
+  const fieldsHost = root.querySelector('#cms-design-fields');
+  const postSelect = root.querySelector('#cms-design-post');
+  const textarea = root.querySelector('#cms-design-textarea');
+  const dirtyBadge = root.querySelector('#cms-design-dirty');
+  const help = root.querySelector('#cms-design-help');
+  const noteEl = root.querySelector('#cms-design-note');
+  const HELP = {
+    post: 'How every post file in posts/ looks. Changes apply to all posts the next time you publish.',
+    posts: 'How posts.html looks, the page that lists every post. It also keeps itself up to date from posts/index.json.',
+  };
+  const MODES = { html: 'htmlmixed', css: 'css', js: 'javascript' };
+
+  let state = null;
+  let kind = 'post';
+  let lang = 'html';
+  let options = {};
+  let code = {};
+  const dirty = { options: false, post: false, posts: false };
+  let loaded = null;
+  let timer = 0;
+  let previewSeq = 0;
+  let cm = null;
+
+  const setDirty = (key, value) => {
+    dirty[key] = value;
+    dirtyBadge.hidden = !(dirty.options || dirty.post || dirty.posts);
+  };
+
+  const editor = {
+    get: () => (cm ? cm.getValue() : textarea.value),
+    set: (value) => {
+      if (cm) {
+        cm.setValue(value);
+        cm.setOption('mode', MODES[lang]);
+      } else {
+        textarea.value = value;
+      }
+    },
+    insert: (text) => {
+      if (cm) {
+        cm.replaceSelection(text);
+        cm.focus();
+        return;
+      }
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      textarea.setRangeText(text, start, end, 'end');
+      textarea.focus();
+      textarea.dispatchEvent(new Event('input'));
+    },
+  };
+
+  const onCodeInput = () => {
+    code[kind][lang] = editor.get();
+    setDirty(kind, true);
+    renderNote();
+    schedulePreview();
+  };
+
+  const mountEditor = () => {
+    if (cm || !window.CodeMirror) return;
+    const details = root.querySelector('#cms-design-code');
+    if (!details.open) return;
+    const host = root.querySelector('#cms-design-editor');
+    textarea.hidden = true;
+    cm = window.CodeMirror(host, { value: textarea.value, mode: MODES[lang], lineNumbers: true, lineWrapping: true });
+    cm.on('change', (instance, change) => {
+      if (change.origin === 'setValue') return;
+      onCodeInput();
+    });
+  };
+
+  textarea.addEventListener('input', onCodeInput);
+
+  const renderOptions = () => {
+    optionsHost.innerHTML = '';
+    state.schema.filter((option) => option.kind === kind).forEach((option) => {
+      const wrap = document.createElement('div');
+      const id = `cms-design-opt-${option.key}`;
+      let input;
+      if (option.type === 'checkbox') {
+        wrap.className = 'cms-design__check';
+        input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = !!options[option.key];
+        const label = document.createElement('label');
+        label.htmlFor = id;
+        label.textContent = option.label;
+        input.id = id;
+        wrap.append(input, label);
+      } else {
+        wrap.className = 'contact-form__field';
+        const label = document.createElement('label');
+        label.htmlFor = id;
+        label.textContent = option.label;
+        if (option.type === 'select') {
+          input = document.createElement('select');
+          option.choices.forEach((choice) => {
+            const item = document.createElement('option');
+            item.value = choice.value;
+            item.textContent = choice.label;
+            input.appendChild(item);
+          });
+        } else if (option.type === 'textarea') {
+          input = document.createElement('textarea');
+          input.rows = 2;
+        } else {
+          input = document.createElement('input');
+          input.type = 'text';
+        }
+        input.id = id;
+        input.value = options[option.key] ?? '';
+        wrap.append(label, input);
+        if (option.help) {
+          const small = document.createElement('small');
+          small.className = 'muted';
+          small.textContent = option.help;
+          wrap.appendChild(small);
+        }
+      }
+      const update = () => {
+        options[option.key] = option.type === 'checkbox' ? input.checked : input.value;
+        setDirty('options', true);
+        schedulePreview(option.type === 'checkbox' || option.type === 'select' ? 0 : 300);
+      };
+      input.addEventListener(option.type === 'checkbox' || option.type === 'select' ? 'change' : 'input', update);
+      optionsHost.appendChild(wrap);
+    });
+  };
+
+  const renderFields = () => {
+    fieldsHost.innerHTML = '';
+    state.templates[kind].fields.forEach((field) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cms-design__field';
+      button.title = field.code;
+      const label = document.createElement('span');
+      label.textContent = field.label;
+      const codeEl = document.createElement('code');
+      codeEl.textContent = field.code.split('\n')[0];
+      button.append(label, codeEl);
+      button.addEventListener('click', () => {
+        if (lang !== 'html') selectLang('html');
+        editor.insert(field.code);
+      });
+      fieldsHost.appendChild(button);
+    });
+  };
+
+  const renderNote = () => {
+    const usesOptions = (code[kind]?.html || '').includes('cms.');
+    noteEl.hidden = usesOptions;
+    noteEl.textContent = usesOptions
+      ? ''
+      : 'This template has custom code that doesn’t read these options, so they change nothing. Reset the template to the default to use them.';
+  };
+
+  const selectLang = (next) => {
+    lang = next;
+    root.querySelectorAll('#cms-design-lang button').forEach((button) => {
+      button.classList.toggle('is-active', button.dataset.lang === lang);
+    });
+    editor.set(code[kind][lang] || '');
+  };
+
+  const selectKind = (next) => {
+    kind = next;
+    root.querySelectorAll('#cms-design-kind button').forEach((button) => {
+      button.classList.toggle('is-active', button.dataset.kind === kind);
+    });
+    help.textContent = HELP[kind];
+    root.querySelector('#cms-design-post-field').hidden = kind !== 'post';
+    renderOptions();
+    renderFields();
+    renderNote();
+    selectLang('html');
+    schedulePreview(0);
+  };
+
+  const preview = async () => {
+    const seq = ++previewSeq;
+    try {
+      const data = await call('design/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind,
+          post_id: Number(postSelect.value) || 0,
+          options,
+          html: code[kind].html,
+          css: code[kind].css,
+          js: code[kind].js,
+        }),
+      });
+      if (seq === previewSeq) frame.srcdoc = data.html || '';
+    } catch (error) {
+      if (seq === previewSeq) {
+        frame.srcdoc = `<p style="font:14px sans-serif;padding:1rem;color:#b00">${escapeHtml(error.message || 'Preview failed')}</p>`;
+      }
+    }
+  };
+
+  function schedulePreview(delay = 400) {
+    clearTimeout(timer);
+    timer = setTimeout(preview, delay);
+  }
+
+  const apply = (data) => {
+    state = data;
+    options = { ...data.options };
+    code = {};
+    Object.keys(data.templates).forEach((key) => {
+      const tpl = data.templates[key];
+      code[key] = { html: tpl.html, css: tpl.css, js: tpl.js };
+    });
+    Object.keys(dirty).forEach((key) => setDirty(key, false));
+    postSelect.innerHTML = '';
+    if (!data.posts.length) {
+      const item = document.createElement('option');
+      item.value = '0';
+      item.textContent = 'A sample post';
+      postSelect.appendChild(item);
+    }
+    data.posts.forEach((post) => {
+      const item = document.createElement('option');
+      item.value = String(post.id);
+      item.textContent = post.title;
+      postSelect.appendChild(item);
+    });
+    selectKind(kind);
+  };
+
+  const load = async () => {
+    apply(await call('design'));
+  };
+
+  const save = async () => {
+    let data = null;
+    if (dirty.options) {
+      data = await call('design/options', { method: 'POST', body: JSON.stringify({ options }) });
+    }
+    for (const key of ['post', 'posts']) {
+      if (!dirty[key]) continue;
+      data = await call('design/template', { method: 'POST', body: JSON.stringify({ kind: key, ...code[key] }) });
+    }
+    if (data) apply(data);
+  };
+
+  root.querySelector('#cms-design-kind').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-kind]');
+    if (button) selectKind(button.dataset.kind);
+  });
+  root.querySelector('#cms-design-lang').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-lang]');
+    if (button) selectLang(button.dataset.lang);
+  });
+  root.querySelector('#cms-design-device').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-device]');
+    if (!button) return;
+    root.querySelectorAll('#cms-design-device button').forEach((item) => {
+      item.classList.toggle('is-active', item === button);
+    });
+    root.querySelector('#cms-design-preview').classList.toggle('is-mobile', button.dataset.device === 'mobile');
+  });
+  root.querySelector('#cms-design-code').addEventListener('toggle', () => {
+    mountEditor();
+    if (cm) cm.refresh();
+  });
+  postSelect.addEventListener('change', () => schedulePreview(0));
+
+  root.querySelector('#cms-design-save').addEventListener('click', async () => {
+    try {
+      await save();
+      note('Design saved. Publish posts to update the live pages.');
+    } catch (error) {
+      note(error.message || 'Save failed', true);
+    }
+  });
+  root.querySelector('#cms-design-publish').addEventListener('click', async () => {
+    try {
+      await save();
+      const data = await call('posts/publish', { method: 'POST', body: '{}' });
+      note(`Design saved and ${data.posts?.length || 0} posts published`);
+    } catch (error) {
+      note(error.message || 'Publish failed', true);
+    }
+  });
+  root.querySelector('#cms-design-reset').addEventListener('click', async () => {
+    const label = kind === 'post' ? 'Post page' : 'post list';
+    if (!window.confirm(`Replace the ${label} template with the default? Your code changes to it are lost.`)) return;
+    try {
+      const data = await call('design/template', { method: 'POST', body: JSON.stringify({ kind, reset: true }) });
+      const keepOptions = dirty.options ? { ...options } : null;
+      apply(data);
+      if (keepOptions) {
+        options = keepOptions;
+        setDirty('options', true);
+        renderOptions();
+        schedulePreview(0);
+      }
+      note('Template reset to the default');
+    } catch (error) {
+      note(error.message || 'Reset failed', true);
+    }
+  });
+
+  return {
+    open() {
+      if (!loaded) {
+        loaded = load().catch((error) => {
+          loaded = null;
+          note(error.message || 'Design failed to load', true);
+        });
+      } else if (state) {
+        schedulePreview(0);
+      }
+    },
+  };
 }
 
 function wireBind(sneeze) {

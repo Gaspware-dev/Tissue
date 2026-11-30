@@ -322,7 +322,8 @@ HTML;
 HTML;
     }
 
-    public static function postTemplateHtml(): string
+    /** Post template html shipped in 1.0.0 and 1.1.0. */
+    public static function postTemplateHtmlV1(): string
     {
         return self::documentShell(<<<'HTML'
     <article class="post-article wrap" itemscope itemtype="https://schema.org/BlogPosting">
@@ -339,12 +340,8 @@ HTML;
 HTML);
     }
 
-    /**
-     * Layout for posts.html. The list is rendered at publish time, and the template script
-     * reloads it from posts/index.json so newly published posts show without a rebuild.
-     * Items marked data-cms-field are filled from the JSON; the <template> is the item shape.
-     */
-    public static function indexTemplateHtml(): string
+    /** Posts template html shipped in 1.1.0. */
+    public static function indexTemplateHtmlV2(): string
     {
         return self::documentShell(<<<'HTML'
     <section class="post-list wrap">
@@ -392,11 +389,8 @@ HTML);
 HTML);
     }
 
-    /**
-     * Template script for posts.html. Plain browser JS with no host calls, so it keeps
-     * working when the sneeze/ folder is removed. ?tag= and ?category= filter the list.
-     */
-    public static function indexTemplateJs(): string
+    /** Posts template script shipped in 1.1.0. */
+    public static function indexTemplateJsV2(): string
     {
         return <<<'JS'
 (function () {
@@ -465,7 +459,8 @@ HTML);
 JS;
     }
 
-    public static function postTemplateCss(): string
+    /** Post template css shipped in 1.0.0 and 1.1.0. */
+    public static function postTemplateCssV1(): string
     {
         return <<<'CSS'
 .post-article { padding: 2.5rem 0 3.5rem; }
@@ -478,7 +473,8 @@ JS;
 CSS;
     }
 
-    public static function indexTemplateCss(): string
+    /** Posts template css shipped in 1.0.0 and 1.1.0. */
+    public static function indexTemplateCssV1(): string
     {
         return <<<'CSS'
 .post-list { padding: 2.5rem 0 3.5rem; }
@@ -620,7 +616,7 @@ CSS;
             . "</urlset>\n";
     }
 
-    private static function documentShell(string $main): string
+    public static function documentShell(string $main): string
     {
         $main = rtrim($main);
         return <<<HTML

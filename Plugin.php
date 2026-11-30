@@ -6,6 +6,7 @@ require_once __DIR__ . '/src/CmsMarkdown.php';
 require_once __DIR__ . '/src/CmsStore.php';
 require_once __DIR__ . '/src/CmsSync.php';
 require_once __DIR__ . '/src/CmsPublish.php';
+require_once __DIR__ . '/src/CmsDesign.php';
 
 class CmsPlugin implements SneezePlugin
 {
@@ -144,6 +145,40 @@ class CmsPlugin implements SneezePlugin
         $api->route('POST', 'sources/sync', function (array $body, array $query) use ($api): array {
             $id = (int) ($body['id'] ?? $query['id'] ?? 0);
             return $this->syncSource($api, new CmsStore($api), $id);
+        }, ['admin' => true]);
+
+        $api->route('GET', 'design', function () use ($api): array {
+            return $this->designState($api);
+        }, ['admin' => true]);
+
+        $api->route('POST', 'design/preview', function (array $body) use ($api): array {
+            return ['html' => $this->designPreview($api, $body)];
+        }, ['admin' => true]);
+
+        $api->route('POST', 'design/options', function (array $body) use ($api): array {
+            $api->setOption('design', CmsDesign::clean($body['options'] ?? []));
+            return $this->designState($api);
+        }, ['admin' => true]);
+
+        $api->route('POST', 'design/template', function (array $body) use ($api): array {
+            $kind = (string) ($body['kind'] ?? '');
+            if (!in_array($kind, CmsDesign::KINDS, true)) {
+                return $this->fail('Unknown template');
+            }
+            if (!empty($body['reset'])) {
+                $code = CmsDesign::defaultTemplate($kind);
+            } else {
+                $code = [
+                    'html' => (string) ($body['html'] ?? ''),
+                    'css' => (string) ($body['css'] ?? ''),
+                    'js' => (string) ($body['js'] ?? ''),
+                ];
+                if (trim($code['html']) === '') {
+                    return $this->fail('Template HTML cannot be empty');
+                }
+            }
+            $this->saveKindTemplate($api, $kind, $code, $this->templateBySlug($api, $kind));
+            return $this->designState($api);
         }, ['admin' => true]);
 
         $api->route('GET', 'me', function () use ($api): array {
@@ -546,6 +581,12 @@ class CmsPlugin implements SneezePlugin
     /** @var list<string> */
     private array $warnings = [];
 
+    /** @var array<string, mixed>|null Unsaved layout options while the Design tab previews. */
+    private ?array $previewDesign = null;
+
+    /** @var list<array<string, mixed>>|null Posts the Design tab previews with. */
+    private ?array $previewPosts = null;
+
     /**
      * Write every published post to posts/{file}.html, then posts/index.json, posts.html,
      * a redirect at the old posts/index.html, and feed.xml. Everything written is a plain
@@ -688,20 +729,24 @@ class CmsPlugin implements SneezePlugin
     {
         $page = is_array($value['page'] ?? null) ? $value['page'] : [];
         $slug = (string) ($page['slug'] ?? '');
+        if ($slug !== 'posts' && !str_starts_with($slug, 'posts/')) {
+            return $value;
+        }
+        $value['cms'] = $this->previewDesign ?? CmsDesign::clean($api->option('design', []));
+        $value['cms']['posts_url'] = $api->publicPath(CmsPublish::INDEX_PATH);
+        $posts = $this->previewPosts ?? $this->publishedPosts((new CmsStore($api))->posts());
         if ($slug === 'posts') {
             $items = [];
-            foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
+            foreach ($posts as $post) {
                 $items[] = CmsPublish::indexItem($post, $api->publicPath(CmsPublish::postPath($post)));
             }
             $value['posts'] = $items;
-            $value['posts_json'] = $api->publicPath(CmsPublish::JSON_PATH);
-            return $value;
-        }
-        if (!str_starts_with($slug, 'posts/')) {
+            // The preview shows the list as rendered; the live JSON would replace it.
+            $value['posts_json'] = $this->previewDesign === null ? $api->publicPath(CmsPublish::JSON_PATH) : '';
             return $value;
         }
         $name = substr($slug, strlen('posts/'));
-        foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
+        foreach ($posts as $post) {
             if (CmsPublish::postFile($post) !== $name) {
                 continue;
             }
@@ -800,51 +845,137 @@ class CmsPlugin implements SneezePlugin
         ];
     }
 
+    private const TEMPLATE_NAMES = ['post' => 'Post', 'posts' => 'Posts'];
+
+    /**
+     * Create the Post and Posts templates when they are missing, and move a template that
+     * still equals an earlier default to the current one. Edited templates are left alone.
+     */
     private function ensureTemplate(PluginApi $api): void
     {
-        $post = $this->templateBySlug($api, 'post');
-        if ($post === null) {
-            $api->saveTemplate([
-                'name' => 'Post',
-                'slug' => 'post',
-                'html' => CmsPublish::postTemplateHtml(),
-                'css' => CmsPublish::postTemplateCss(),
-                'js' => '',
-            ]);
-        } elseif (CmsPublish::isLegacyPostShell((string) ($post['html'] ?? ''))) {
-            $name = trim((string) ($post['name'] ?? ''));
-            $api->saveTemplate([
-                'id' => (int) $post['id'],
-                'name' => $name !== '' ? $name : 'Post',
-                'slug' => 'post',
-                'html' => CmsPublish::postTemplateHtml(),
-                'css' => CmsPublish::postTemplateCss(),
-                'js' => (string) ($post['js'] ?? ''),
-            ]);
+        foreach (self::TEMPLATE_NAMES as $kind => $label) {
+            $existing = $this->templateBySlug($api, $kind);
+            $outdated = $existing !== null && (
+                CmsDesign::isPreviousDefault($kind, $existing)
+                || ($kind === 'post' && CmsPublish::isLegacyPostShell((string) ($existing['html'] ?? '')))
+            );
+            if ($existing !== null && !$outdated) {
+                continue;
+            }
+            $this->saveKindTemplate($api, $kind, CmsDesign::defaultTemplate($kind), $existing);
         }
-        $index = $this->templateBySlug($api, 'posts');
-        if ($index === null) {
-            $api->saveTemplate([
-                'name' => 'Posts',
-                'slug' => 'posts',
-                'html' => CmsPublish::indexTemplateHtml(),
-                'css' => CmsPublish::indexTemplateCss(),
-                'js' => CmsPublish::indexTemplateJs(),
-            ]);
-        } elseif (
-            (string) ($index['html'] ?? '') === CmsPublish::legacyIndexTemplateHtml()
-            && trim((string) ($index['js'] ?? '')) === ''
-        ) {
-            // An untouched Posts template from an earlier version gets the JSON-loading list.
-            $name = trim((string) ($index['name'] ?? ''));
-            $api->saveTemplate([
-                'id' => (int) $index['id'],
-                'name' => $name !== '' ? $name : 'Posts',
-                'slug' => 'posts',
-                'html' => CmsPublish::indexTemplateHtml(),
-                'css' => (string) ($index['css'] ?? CmsPublish::indexTemplateCss()),
-                'js' => CmsPublish::indexTemplateJs(),
-            ]);
+    }
+
+    /**
+     * @param array{html: string, css: string, js: string} $code
+     * @param array<string, mixed>|null $existing
+     * @return array<string, mixed>
+     */
+    private function saveKindTemplate(PluginApi $api, string $kind, array $code, ?array $existing): array
+    {
+        $data = [
+            'name' => self::TEMPLATE_NAMES[$kind],
+            'slug' => $kind,
+            'html' => $code['html'],
+            'css' => $code['css'],
+            'js' => $code['js'],
+        ];
+        if ($existing !== null) {
+            $data['id'] = (int) $existing['id'];
+            $name = trim((string) ($existing['name'] ?? ''));
+            if ($name !== '') {
+                $data['name'] = $name;
+            }
+        }
+        return $api->saveTemplate($data);
+    }
+
+    /**
+     * Everything the Design tab shows: options, both templates, the field reference, and
+     * the posts it can preview with.
+     *
+     * @return array<string, mixed>
+     */
+    private function designState(PluginApi $api): array
+    {
+        $this->ensureTemplate($api);
+        $templates = [];
+        foreach (CmsDesign::KINDS as $kind) {
+            $row = $this->templateBySlug($api, $kind) ?? [];
+            $html = (string) ($row['html'] ?? '');
+            $templates[$kind] = [
+                'id' => (int) ($row['id'] ?? 0),
+                'name' => (string) ($row['name'] ?? self::TEMPLATE_NAMES[$kind]),
+                'html' => $html,
+                'css' => (string) ($row['css'] ?? ''),
+                'js' => (string) ($row['js'] ?? ''),
+                'is_default' => CmsDesign::isDefault($kind, $row),
+                'uses_options' => CmsDesign::usesOptions($html),
+                'fields' => CmsDesign::fields($kind),
+            ];
+        }
+        $posts = [];
+        foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
+            $posts[] = ['id' => (int) $post['id'], 'title' => (string) ($post['title'] ?? '')];
+        }
+        return [
+            'options' => CmsDesign::clean($api->option('design', [])),
+            'schema' => CmsDesign::schema(),
+            'templates' => $templates,
+            'posts' => $posts,
+        ];
+    }
+
+    /**
+     * Preview one post page or posts.html from unsaved template code and options.
+     *
+     * @param array<string, mixed> $body
+     */
+    private function designPreview(PluginApi $api, array $body): string
+    {
+        $kind = in_array($body['kind'] ?? '', CmsDesign::KINDS, true) ? (string) $body['kind'] : 'post';
+        $code = [
+            'html' => (string) ($body['html'] ?? ''),
+            'css' => (string) ($body['css'] ?? ''),
+            'js' => (string) ($body['js'] ?? ''),
+        ];
+        if (trim($code['html']) === '') {
+            $code = CmsDesign::defaultTemplate($kind);
+        }
+        $posts = $this->publishedPosts((new CmsStore($api))->posts());
+        if ($posts === []) {
+            $sample = CmsDesign::samplePost();
+            $second = $sample;
+            $second['id'] = -1;
+            $second['title'] = 'Another sample post';
+            $second['file'] = 'another-sample-post';
+            $posts = [$sample, $second];
+        }
+        $post = $this->findById($posts, (int) ($body['post_id'] ?? 0)) ?? $posts[0];
+
+        $this->previewDesign = CmsDesign::clean($body['options'] ?? $api->option('design', []));
+        $this->previewPosts = $posts;
+        try {
+            $spec = [
+                'template' => $code,
+                'preview' => true,
+            ];
+            if ($kind === 'post') {
+                $spec['page'] = $this->postPage($api, $post);
+                $spec['content'] = CmsPublish::usesContentSlot($code['html']) ? CmsPublish::article($post) : '';
+            } else {
+                $indexPosts = [];
+                foreach ($posts as $row) {
+                    $row['href'] = $api->publicPath(CmsPublish::postPath($row));
+                    $indexPosts[] = $row;
+                }
+                $spec['page'] = $this->indexPage($api);
+                $spec['content'] = CmsPublish::usesContentSlot($code['html']) ? CmsPublish::indexSection($indexPosts) : '';
+            }
+            return $api->compileDocument($spec);
+        } finally {
+            $this->previewDesign = null;
+            $this->previewPosts = null;
         }
     }
 
@@ -962,6 +1093,7 @@ CSS,
 <div id="cms-workspace">
   <div class="cms-tabs" id="cms-tabs">
     <button type="button" class="is-active" data-cms-tab="posts">Posts</button>
+    <button type="button" data-cms-tab="design" data-cms-admin hidden>Post design</button>
     <button type="button" data-cms-tab="sources" data-cms-admin hidden>Remote sources</button>
   </div>
   <p id="cms-status" class="muted"></p>
@@ -973,7 +1105,7 @@ CSS,
           <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
         </div>
-        <p class="muted">Markdown posts. Edit the Post and Posts templates in the Library, then publish. Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, and sitemap.xml.</p>
+        <p class="muted">Markdown posts. Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
         <ul class="events-list" id="cms-post-list"></ul>
       </div>
       <form id="cms-post-form" class="meta-form">
@@ -1011,6 +1143,51 @@ CSS,
           <button type="button" class="btn btn--ghost" id="cms-delete-post">Delete</button>
         </div>
       </form>
+    </div>
+  </section>
+  <section class="cms-panel" id="cms-panel-design" data-cms-admin hidden>
+    <div class="cms-design-bar">
+      <div class="cms-seg" id="cms-design-kind" role="tablist" aria-label="Page to design">
+        <button type="button" class="is-active" data-kind="post">Post page</button>
+        <button type="button" data-kind="posts">Post list (posts.html)</button>
+      </div>
+      <label class="cms-design-bar__field" id="cms-design-post-field">Preview with
+        <select id="cms-design-post"></select>
+      </label>
+      <div class="cms-seg cms-seg--small" id="cms-design-device" aria-label="Preview width">
+        <button type="button" class="is-active" data-device="desktop">Desktop</button>
+        <button type="button" data-device="mobile">Mobile</button>
+      </div>
+    </div>
+    <p class="muted" id="cms-design-help"></p>
+    <div class="cms-design">
+      <div class="cms-design__controls">
+        <h4>Layout</h4>
+        <div id="cms-design-options" class="cms-design__options"></div>
+        <p class="cms-design__note" id="cms-design-note" hidden></p>
+        <div class="cms-design__actions">
+          <button type="button" class="btn btn--primary btn--sm" id="cms-design-save">Save</button>
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-design-publish">Save and publish posts</button>
+          <span class="muted cms-design__dirty" id="cms-design-dirty" hidden>Unsaved changes</span>
+        </div>
+        <details class="cms-design__code" id="cms-design-code">
+          <summary>Edit the template code</summary>
+          <p class="muted">For changes the options above don’t cover. The preview updates as you type. This is the same template as in the Library.</p>
+          <div class="cms-seg cms-seg--small" id="cms-design-lang">
+            <button type="button" class="is-active" data-lang="html">HTML</button>
+            <button type="button" data-lang="css">CSS</button>
+            <button type="button" data-lang="js">Script</button>
+          </div>
+          <div class="cms-design__editor" id="cms-design-editor"><textarea id="cms-design-textarea" spellcheck="false" rows="18"></textarea></div>
+          <h5>Insert a field</h5>
+          <p class="muted">Click to insert at the cursor in the HTML.</p>
+          <div class="cms-design__fields" id="cms-design-fields"></div>
+          <p><button type="button" class="btn btn--ghost btn--sm" id="cms-design-reset">Reset this template to the default</button></p>
+        </details>
+      </div>
+      <div class="cms-design__preview" id="cms-design-preview">
+        <iframe id="cms-design-frame" title="Preview" sandbox="allow-same-origin allow-scripts"></iframe>
+      </div>
     </div>
   </section>
   <section class="cms-panel" id="cms-panel-sources" data-cms-admin hidden>

@@ -6,6 +6,7 @@ require_once __DIR__ . '/../src/CmsMarkdown.php';
 require_once __DIR__ . '/../src/CmsStore.php';
 require_once __DIR__ . '/../src/CmsSync.php';
 require_once __DIR__ . '/../src/CmsPublish.php';
+require_once __DIR__ . '/../src/CmsDesign.php';
 
 $failures = 0;
 
@@ -230,8 +231,8 @@ $index = CmsPublish::indexSection([
 check(str_contains($index, 'href="/posts/a-b.html"'), 'index uses the public href');
 check(str_contains($index, 'A &amp; B'), 'index escapes the title');
 
-$postTpl = CmsPublish::postTemplateHtml();
-$indexTpl = CmsPublish::indexTemplateHtml();
+$postTpl = CmsDesign::postHtml();
+$indexTpl = CmsDesign::indexHtml();
 check(str_contains($postTpl, '{{post.title}}'), 'post template prints the title');
 check(str_contains($postTpl, '{{{post.body}}}'), 'post template prints the raw body');
 check(str_contains($postTpl, '{{#if post.image}}'), 'post template gates the image');
@@ -253,10 +254,10 @@ check(str_contains($indexTpl, 'href="{{site.web_base}}feed.xml"'), 'index templa
 check(!str_contains($indexTpl, '{{slot:content}}'), 'index template has no content slot');
 checkSame(substr_count($indexTpl, '{{#if '), substr_count($indexTpl, '{{/if}}'), 'index template if tags balance');
 checkSame(substr_count($indexTpl, '{{#each '), substr_count($indexTpl, '{{/each}}'), 'index template each tags balance');
-check(str_contains(CmsPublish::postTemplateCss(), '.post-article'), 'post css covers the article');
-check(!str_contains(CmsPublish::postTemplateCss(), '.post-list'), 'post css omits the index');
-check(str_contains(CmsPublish::indexTemplateCss(), '.post-list'), 'index css covers the list');
-check(!str_contains(CmsPublish::indexTemplateCss(), '.post-article'), 'index css omits the article');
+check(str_contains(CmsDesign::postCss(), '.post-article'), 'post css covers the article');
+check(!str_contains(CmsDesign::postCss(), '.post-list'), 'post css omits the index');
+check(str_contains(CmsDesign::indexCss(), '.post-list'), 'index css covers the list');
+check(!str_contains(CmsDesign::indexCss(), '.post-article'), 'index css omits the article');
 
 $legacy = CmsPublish::legacyPostShell('https://example.com/feed.xml');
 check(CmsPublish::isLegacyPostShell($legacy), 'legacy shell matches');
@@ -401,15 +402,43 @@ checkSame($postsJson['posts'][0]['href'], '/posts/a.html', 'posts json lists ite
 checkSame($postsJson['generated_at'], '2026-11-30T09:00:00+00:00', 'posts json has a timestamp');
 $redirect = CmsPublish::redirectHtml('/posts.html');
 check(str_contains($redirect, 'url=/posts.html') && str_contains($redirect, 'href="/posts.html"'), 'old index redirects to posts.html');
-check(str_contains(CmsPublish::indexTemplateHtml(), 'data-cms-posts="{{posts_json}}"'), 'Posts template points the list at the JSON');
-check(str_contains(CmsPublish::indexTemplateHtml(), '<template data-cms-post-item>'), 'Posts template has an item shape');
-check(!str_contains(CmsPublish::indexTemplateJs(), 'sneeze') && !str_contains(CmsPublish::indexTemplateJs(), 'api/'), 'posts.html script has no host calls');
-check(CmsPublish::legacyIndexTemplateHtml() !== CmsPublish::indexTemplateHtml(), 'legacy Posts template differs from the new one');
+check(str_contains(CmsDesign::indexHtml(), 'data-cms-posts="{{posts_json}}"'), 'Posts template points the list at the JSON');
+check(str_contains(CmsDesign::indexHtml(), '<template data-cms-post-item>'), 'Posts template has an item shape');
+check(!str_contains(CmsDesign::indexJs(), 'sneeze') && !str_contains(CmsDesign::indexJs(), 'api/'), 'posts.html script has no host calls');
+check(CmsPublish::legacyIndexTemplateHtml() !== CmsDesign::indexHtml(), 'legacy Posts template differs from the new one');
 checkSame(
     CmsPublish::resolvedImages('<img src="a.jpg" data-cms-i="0"><img data-cms-i=1 src=data:image/png;base64,AA==><img src="x.jpg"><img data-cms-i="2" src="b.jpg?x=1&amp;y=2">'),
     [0 => 'a.jpg', 1 => 'data:image/png;base64,AA==', 2 => 'b.jpg?x=1&y=2'],
     'resolved images read back by index'
 );
+
+// Design options and template versions
+$clean = CmsDesign::clean(['list_layout' => 'cards', 'post_show_image' => '0', 'post_width' => 'huge', 'list_heading' => '  News  ', 'nope' => 1]);
+checkSame($clean['list_layout'], 'cards', 'design keeps a valid choice');
+checkSame($clean['post_width'], 'narrow', 'design drops an unknown choice');
+checkSame($clean['post_show_image'], false, 'design reads a checkbox');
+checkSame($clean['list_heading'], 'News', 'design trims text');
+check(!array_key_exists('nope', $clean), 'design drops unknown keys');
+checkSame(CmsDesign::clean(null), CmsDesign::defaults(), 'design defaults when nothing is stored');
+check(array_keys(CmsDesign::clean([])) === array_column(CmsDesign::schema(), 'key'), 'design covers every option');
+foreach (CmsDesign::schema() as $option) {
+    $tpl = $option['kind'] === 'post' ? CmsDesign::postHtml() : CmsDesign::indexHtml();
+    check(str_contains($tpl, 'cms.' . $option['key']), "default {$option['kind']} template reads {$option['key']}");
+}
+check(CmsDesign::isPreviousDefault('post', ['html' => CmsPublish::postTemplateHtmlV1(), 'css' => CmsPublish::postTemplateCssV1(), 'js' => '']), 'old Post template is recognised');
+check(CmsDesign::isPreviousDefault('posts', ['html' => CmsPublish::indexTemplateHtmlV2(), 'css' => CmsPublish::indexTemplateCssV1(), 'js' => CmsPublish::indexTemplateJsV2()]), '1.1 Posts template is recognised');
+check(!CmsDesign::isPreviousDefault('posts', ['html' => CmsPublish::indexTemplateHtmlV2() . '<!-- mine -->', 'css' => '', 'js' => '']), 'an edited Posts template is left alone');
+check(!CmsDesign::isPreviousDefault('posts', ['html' => CmsPublish::indexTemplateHtmlV2(), 'css' => '.mine {}', 'js' => '']), 'edited Posts css is left alone');
+check(CmsDesign::isDefault('post', CmsDesign::defaultTemplate('post')), 'current Post default is the default');
+check(!CmsDesign::isPreviousDefault('post', CmsDesign::defaultTemplate('post')), 'current Post default is not outdated');
+check(CmsDesign::usesOptions(CmsDesign::postHtml()) && !CmsDesign::usesOptions(CmsPublish::postTemplateHtmlV1()), 'option use is detected');
+foreach (['post', 'posts'] as $kind) {
+    $tpl = CmsDesign::defaultTemplate($kind)['html'];
+    checkSame(substr_count($tpl, '{{#if '), substr_count($tpl, '{{/if}}'), "{$kind} template if tags balance");
+    checkSame(substr_count($tpl, '{{#unless '), substr_count($tpl, '{{/unless}}'), "{$kind} template unless tags balance");
+    check(CmsDesign::fields($kind) !== [], "{$kind} has a field reference");
+}
+check(str_contains(CmsDesign::indexJs(), "'author'"), 'list script fills the author');
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");
