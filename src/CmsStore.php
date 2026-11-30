@@ -70,6 +70,30 @@ class CmsStore
         return $source;
     }
 
+    /**
+     * Posts published before file names were stored keep {slug}.html, so their URLs stay.
+     * Runs once.
+     */
+    public function migratePostFiles(): void
+    {
+        if ($this->api->option('post_files', 0) === 1) {
+            return;
+        }
+        $posts = $this->posts();
+        $changed = false;
+        foreach ($posts as &$post) {
+            if (($post['status'] ?? '') === 'published' && trim((string) ($post['file'] ?? '')) === '' && (string) ($post['slug'] ?? '') !== '') {
+                $post['file'] = (string) $post['slug'];
+                $changed = true;
+            }
+        }
+        unset($post);
+        if ($changed) {
+            $this->savePosts($posts);
+        }
+        $this->api->setOption('post_files', 1);
+    }
+
     public function allocatePostId(): int
     {
         return $this->allocate('next_post_id', $this->posts());

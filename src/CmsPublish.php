@@ -7,6 +7,112 @@ declare(strict_types=1);
  */
 class CmsPublish
 {
+    /** Site-relative path of the listing page. */
+    public const INDEX_PATH = 'posts.html';
+
+    /** Site-relative path of the post list that posts.html loads. */
+    public const JSON_PATH = 'posts/index.json';
+
+    /**
+     * File name (without .html) of a post under posts/. Posts published before file names
+     * were stored keep their slug, so old links still work.
+     *
+     * @param array<string, mixed> $post
+     */
+    public static function postFile(array $post): string
+    {
+        $file = trim((string) ($post['file'] ?? ''));
+        return $file !== '' ? $file : (string) ($post['slug'] ?? '');
+    }
+
+    /** @param array<string, mixed> $post */
+    public static function postPath(array $post): string
+    {
+        return 'posts/' . self::postFile($post) . '.html';
+    }
+
+    /**
+     * File name for a newly published post: title-YYYY-MM-DD-HHMM. A number is appended
+     * when another post already uses the name.
+     *
+     * @param list<string> $taken
+     */
+    public static function newPostFile(string $title, string $publishedAt, array $taken): string
+    {
+        $stamp = strtotime($publishedAt);
+        if ($stamp === false) {
+            $stamp = time();
+        }
+        $base = CmsStore::slugify('', $title) . '-' . date('Y-m-d-Hi', $stamp);
+        $file = $base;
+        $n = 2;
+        while (in_array($file, $taken, true)) {
+            $file = $base . '-' . $n;
+            $n++;
+        }
+        return $file;
+    }
+
+    /**
+     * posts/index.json, which posts.html loads to list posts.
+     *
+     * @param list<array<string, mixed>> $items
+     */
+    public static function postsJson(array $items, string $generatedAt): string
+    {
+        $json = json_encode(
+            ['generated_at' => $generatedAt, 'posts' => array_values($items)],
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT
+        );
+        return ($json === false ? '{"posts":[]}' : $json) . "\n";
+    }
+
+    /** Static stand-in for the old posts/index.html that sends visitors to posts.html. */
+    public static function redirectHtml(string $target): string
+    {
+        $href = self::esc($target);
+        return <<<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="robots" content="noindex,follow">
+  <meta http-equiv="refresh" content="0; url={$href}">
+  <link rel="canonical" href="{$href}">
+  <title>Posts</title>
+</head>
+<body>
+  <p><a href="{$href}">Posts</a></p>
+</body>
+</html>
+
+HTML;
+    }
+
+    /**
+     * Read back image URLs from a compiled document of <img data-cms-i="N" src="..."> tags.
+     *
+     * @return array<int, string>
+     */
+    public static function resolvedImages(string $html): array
+    {
+        $out = [];
+        if (!preg_match_all('/<img\b[^>]*>/i', $html, $tags)) {
+            return $out;
+        }
+        foreach ($tags[0] as $tag) {
+            if (!preg_match('/\bdata-cms-i\s*=\s*["\']?(\d+)/i', $tag, $i)) {
+                continue;
+            }
+            if (preg_match('/\bsrc\s*=\s*"([^"]*)"/i', $tag, $src)
+                || preg_match("/\\bsrc\\s*=\\s*'([^']*)'/i", $tag, $src)
+                || preg_match('/\bsrc\s*=\s*([^\s>]+)/i', $tag, $src)) {
+                $out[(int) $i[1]] = html_entity_decode($src[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+        }
+        return $out;
+    }
+
     /** @param array<string, mixed> $post */
     public static function entryPayload(array $post): array
     {
@@ -27,7 +133,7 @@ class CmsPublish
             'author_url' => (string) ($post['author_url'] ?? ''),
             'categories' => is_array($post['categories'] ?? null) ? array_values($post['categories']) : [],
             'tags' => is_array($post['tags'] ?? null) ? array_values($post['tags']) : [],
-            'url' => 'posts/' . $slug . '.html',
+            'url' => self::postPath($post),
             'seo_title' => (string) ($post['seo_title'] ?? ''),
             'seo_description' => (string) ($post['seo_description'] ?? ''),
             'og_image' => (string) ($post['og_image'] ?? ''),
@@ -146,7 +252,7 @@ class CmsPublish
      * One row for {{#each posts}} on the Posts template.
      *
      * @param array<string, mixed> $post
-     * @return array{title: string, href: string, excerpt: string, published_at: string, image: string}
+     * @return array{title: string, href: string, excerpt: string, published_at: string, image: string, author: string, categories: list<string>, tags: list<string>}
      */
     public static function indexItem(array $post, string $href): array
     {
@@ -156,6 +262,9 @@ class CmsPublish
             'excerpt' => trim((string) ($post['excerpt'] ?? '')),
             'published_at' => trim((string) ($post['published_at'] ?? '')),
             'image' => trim((string) ($post['featured_image'] ?? '')),
+            'author' => trim((string) ($post['author_name'] ?? '')),
+            'categories' => self::labels($post['categories'] ?? []),
+            'tags' => self::labels($post['tags'] ?? []),
         ];
     }
 
@@ -230,7 +339,41 @@ HTML;
 HTML);
     }
 
+    /**
+     * Layout for posts.html. The list is rendered at publish time, and the template script
+     * reloads it from posts/index.json so newly published posts show without a rebuild.
+     * Items marked data-cms-field are filled from the JSON; the <template> is the item shape.
+     */
     public static function indexTemplateHtml(): string
+    {
+        return self::documentShell(<<<'HTML'
+    <section class="post-list wrap">
+      <h1>Posts</h1>
+      <div class="post-list__items" data-cms-posts="{{posts_json}}">
+        {{#each posts}}
+        <article class="post-list__item">
+          {{#if image}}<a href="{{href}}"><img src="{{image}}" alt=""></a>{{/if}}
+          <h2><a href="{{href}}">{{title}}</a></h2>
+          {{#if published_at}}<p><time datetime="{{published_at}}">{{published_at}}</time></p>{{/if}}
+          {{#if excerpt}}<p>{{excerpt}}</p>{{/if}}
+        </article>
+        {{/each}}
+      </div>
+      <p class="post-list__empty" data-cms-posts-empty hidden>No posts yet.</p>
+      <template data-cms-post-item>
+        <article class="post-list__item">
+          <a data-cms-field="image"><img alt=""></a>
+          <h2><a data-cms-field="title"></a></h2>
+          <p data-cms-field="date"><time></time></p>
+          <p data-cms-field="excerpt"></p>
+        </article>
+      </template>
+    </section>
+HTML);
+    }
+
+    /** The Posts template as earlier versions created it, before posts.html loaded JSON. */
+    public static function legacyIndexTemplateHtml(): string
     {
         return self::documentShell(<<<'HTML'
     <section class="post-list wrap">
@@ -247,6 +390,79 @@ HTML);
       </div>
     </section>
 HTML);
+    }
+
+    /**
+     * Template script for posts.html. Plain browser JS with no host calls, so it keeps
+     * working when the sneeze/ folder is removed. ?tag= and ?category= filter the list.
+     */
+    public static function indexTemplateJs(): string
+    {
+        return <<<'JS'
+(function () {
+  var list = document.querySelector('[data-cms-posts]');
+  var shape = document.querySelector('template[data-cms-post-item]');
+  if (!list || !shape || !window.fetch) return;
+  var url = list.getAttribute('data-cms-posts');
+  if (!url) return;
+  var params = new URLSearchParams(window.location.search);
+  var tag = (params.get('tag') || '').toLowerCase();
+  var category = (params.get('category') || '').toLowerCase();
+  var has = function (values, wanted) {
+    if (!wanted) return true;
+    return (values || []).some(function (value) { return String(value).toLowerCase() === wanted; });
+  };
+  var field = function (root, name) { return root.querySelector('[data-cms-field="' + name + '"]'); };
+  fetch(url, { cache: 'no-cache' }).then(function (response) {
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  }).then(function (data) {
+    var posts = (data && data.posts) || [];
+    var fragment = document.createDocumentFragment();
+    posts.forEach(function (post) {
+      if (!has(post.tags, tag) || !has(post.categories, category)) return;
+      var item = shape.content.firstElementChild.cloneNode(true);
+      var title = field(item, 'title');
+      if (title) {
+        var titleLink = title.tagName === 'A' ? title : title.querySelector('a');
+        (titleLink || title).textContent = post.title || '';
+        if (titleLink) titleLink.href = post.href || '#';
+      }
+      var image = field(item, 'image');
+      if (image) {
+        var img = image.tagName === 'IMG' ? image : image.querySelector('img');
+        if (post.image && img) {
+          img.src = post.image;
+          if (image.tagName === 'A') image.href = post.href || '#';
+        } else {
+          image.remove();
+        }
+      }
+      var date = field(item, 'date');
+      if (date) {
+        var time = date.tagName === 'TIME' ? date : date.querySelector('time');
+        if (post.published_at && time) {
+          time.textContent = post.published_at;
+          time.setAttribute('datetime', post.published_at);
+        } else {
+          date.remove();
+        }
+      }
+      var excerpt = field(item, 'excerpt');
+      if (excerpt) {
+        if (post.excerpt) excerpt.textContent = post.excerpt;
+        else excerpt.remove();
+      }
+      fragment.appendChild(item);
+    });
+    list.replaceChildren(fragment);
+    var empty = document.querySelector('[data-cms-posts-empty]');
+    if (empty) empty.hidden = list.children.length > 0;
+  }).catch(function () {
+    // Keep the list that was rendered at publish time.
+  });
+})();
+JS;
     }
 
     public static function postTemplateCss(): string
@@ -358,14 +574,44 @@ CSS;
     }
 
     /**
-     * @param list<array{loc: string, lastmod: string}> $urls
+     * Append CMS URLs to the sitemap.urls value. Entries already there stay, and a loc
+     * that is already listed is not added twice.
+     *
+     * @param list<mixed> $entries
+     * @param list<array{loc: string, lastmod: string}> $extra
+     * @return list<mixed>
+     */
+    public static function mergeSitemapUrls(array $entries, array $extra): array
+    {
+        $entries = array_values($entries);
+        $seen = [];
+        foreach ($entries as $entry) {
+            if (is_array($entry) && is_string($entry['loc'] ?? null)) {
+                $seen[$entry['loc']] = true;
+            }
+        }
+        foreach ($extra as $url) {
+            if (isset($seen[$url['loc']])) {
+                continue;
+            }
+            $seen[$url['loc']] = true;
+            $entries[] = $url;
+        }
+        return $entries;
+    }
+
+    /**
+     * @param list<mixed> $urls
      */
     public static function sitemapXml(array $urls): string
     {
         $body = '';
         foreach ($urls as $url) {
-            $loc = self::esc((string) $url['loc']);
-            $last = self::esc(substr((string) $url['lastmod'], 0, 10));
+            if (!is_array($url) || !is_string($url['loc'] ?? null) || $url['loc'] === '') {
+                continue;
+            }
+            $loc = self::esc($url['loc']);
+            $last = self::esc(substr(is_scalar($url['lastmod'] ?? null) ? (string) $url['lastmod'] : '', 0, 10));
             $body .= "<url><loc>{$loc}</loc><lastmod>{$last}</lastmod></url>\n";
         }
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
