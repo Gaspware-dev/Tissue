@@ -387,3 +387,21 @@ button.cms-table__title:hover { text-decoration: underline; }
   .cms-editor__layout { grid-template-columns: minmax(0, 1fr); }
   .cms-editor__side { position: static; max-height: none; }
 }
+
+/* Dashboard panel (Plugin API 6) */
+.cms-dash__bar { display: flex; align-items: center; gap: .75rem; margin-bottom: .75rem; }
+.cms-dash__bar .btn { margin-left: auto; }
+.cms-dash__cols { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.cms-dash__col h3 { font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; margin: 0 0 .4rem; color: var(--color-muted, #666); }
+.cms-dash__col ul { list-style: none; margin: 0; padding: 0; }
+.cms-dash__post { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: .35rem .5rem; border: 0; background: none; text-align: left; cursor: pointer; border-radius: 6px; font: inherit; }
+.cms-dash__post:hover, .cms-dash__post:focus-visible { background: var(--color-surface-2, rgba(0, 0, 0, .05)); }
+.cms-dash__post .muted { font-size: .85rem; }
+
+/* Post side tab in the canvas */
+.cms-sidetab { padding: .75rem; display: grid; gap: .6rem; }
+.cms-sidetab .contact-form__field { margin: 0; }
+.cms-side__actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+
+/* Focus mode: the editor takes the window */
+#cms-workspace.is-focus .cms-editor { max-width: 72rem; margin: 0 auto; }

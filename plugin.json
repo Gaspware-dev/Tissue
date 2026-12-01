@@ -1,9 +1,9 @@
 {
   "id": "cms",
   "name": "CMS",
-  "version": "2.2.1",
-  "api": 5,
-  "description": "Markdown posts, a remote JSON cache, and static publish to posts.html, posts/, tag pages, feeds, and sitemap.xml",
+  "version": "3.0.0",
+  "api": 6,
+  "description": "Blog posts as Sneeze pages, with posts.html, tag and category pages, feeds, blocks that list posts, and a remote JSON cache",
   "entry": "Plugin.php",
   "class": "CmsPlugin",
   "capabilities": ["routes", "studio", "compile", "site.read", "site.write"]

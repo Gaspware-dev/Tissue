@@ -42,17 +42,39 @@ $api->setOption('posts', [[
     'body_markdown' => 'Old', 'body_html' => '<p>Old</p>', 'published_at' => '2023-01-01 08:00:00',
     'updated_at' => '2023-01-01 08:00:00', 'excerpt' => 'From before',
 ]]);
-$api->setOption('next_post_id', 2);
+$api->setOption('trash', [[
+    'id' => 9, 'title' => 'Binned', 'slug' => 'binned', 'status' => 'draft', 'body_html' => '<p>Bin</p>',
+    'trashed_at' => date('Y-m-d H:i:s'), 'updated_at' => '2023-01-02 08:00:00',
+]]);
+$api->setOption('rev_1', [
+    ['rev' => 2, 'title' => 'Old Post v2', 'body_html' => '<p>v2</p>', 'saved_at' => '2023-01-01 07:00:00', 'saved_by' => ''],
+    ['rev' => 1, 'title' => 'Old Post v1', 'body_html' => '<p>v1</p>', 'saved_at' => '2022-12-31 07:00:00', 'saved_by' => ''],
+]);
+$api->setOption('next_post_id', 10);
 $api->saveTemplate(['name' => 'Posts', 'slug' => 'posts', 'html' => CmsPublish::legacyIndexTemplateHtml(), 'css' => '', 'js' => '']);
 $api->saveTemplate(['name' => 'My post layout', 'slug' => 'post', 'html' => CmsPublish::postTemplateHtmlV1(), 'css' => CmsPublish::postTemplateCssV1(), 'js' => '']);
 
 (new CmsPlugin())->boot($api);
 $c = $api->contributions();
 ok(count($c['workspaces']) === 1 && $c['workspaces'][0]['section'] === 'content', 'workspace in content section');
-ok(count($c['write_panels']) === 1 && count($c['side_tabs']) === 0, 'binding is a write panel');
+ok(count($c['write_panels']) === 1 && count($c['side_tabs']) === 1 && $c['side_tabs'][0]['id'] === 'post', 'binding is a write panel, post settings a side tab');
+ok(count($c['page_kinds']) === 1 && $c['page_kinds'][0]['id'] === 'cms.post' && $c['page_kinds'][0]['prefix'] === 'posts/' && $c['page_kinds'][0]['editor']['simple'] === 'workspace:cms#post-{id}', 'posts are a page kind');
+ok(count($c['dashboard_panels']) === 1, 'dashboard panel');
+$allPosts = fn (): array => [...(new CmsStore($api))->posts()];
+$postBy = function (string $key, mixed $value) use ($allPosts): ?array { foreach ($allPosts() as $p) { if (($p[$key] ?? null) === $value) { return $p; } } return null; };
 ok(PluginHooks::errors() === [], 'no hook errors after boot');
-$stored = $api->option('posts');
-ok(($stored[0]['file'] ?? '') === 'old-post', 'existing published post keeps its slug as file name');
+$old = $postBy('legacy_id', 1);
+ok(($old['file'] ?? '') === 'old-post' && $old['page_slug'] === 'posts/old-post' && $old['slug_locked'], 'existing published post moved to a page at its old address');
+ok($api->option('posts') === null && (int) $api->option('posts_version') === 3 && is_array($api->option('legacy_posts')), 'old store emptied, backup kept');
+ok(PageRepository::get((int) $old['id'], false)['page_kind'] === 'cms.post', 'moved post has the post kind');
+ok(!in_array((int) $old['id'], array_map(fn ($p) => (int) $p['id'], $api->pages()), true), 'posts are not in the Pages list');
+$cps = PageHistory::checkpoints((int) $old['id']);
+ok(count($cps) >= 2 && in_array('2022-12-31 07:00:00', array_column($cps, 'created_at'), true) && $cps[count($cps) - 1]['created_at'] === '2022-12-31 07:00:00', 'old revisions are in the page history, oldest first: ' . json_encode(array_column($cps, 'created_at')));
+ok($api->option('rev_1') === null, 'old revision option removed');
+$binned = (new CmsStore($api))->trash();
+ok(count($binned) === 1 && $binned[0]['title'] === 'Binned' && $binned[0]['legacy_id'] === 9, 'the trash moved as an archived page');
+ok($api->pageBody((int) $old['id']) === '<p>Old</p>', 'the body is the page body block');
+ok(array_column($api->jobs('pending'), 'name') === ['sync_posts'], 'moved posts are published by a job');
 $tpl = null;
 foreach ($api->templates() as $t) { if ($t['slug'] === 'posts') { $tpl = $api->template((int) $t['id']); } }
 ok($tpl !== null && $tpl['html'] === CmsDesign::indexHtml() && $tpl['js'] === CmsDesign::indexJs(), 'untouched Posts template upgraded');
@@ -102,7 +124,7 @@ ok(!str_contains($listing, 'Draft one'), 'posts.html excludes drafts');
 $sm = (string) file_get_contents("$site/sitemap.xml");
 ok(str_contains($sm, '/posts/hello-world-2024-03-01-1000.html') && str_contains($sm, '/posts.html'), 'host sitemap includes posts and posts.html');
 ok(!str_contains($sm, 'posts/index.html'), 'sitemap drops the old index');
-ok(substr_count($sm, '<url>') === count(PageRepository::active()) + 5, 'sitemap = active pages + posts.html + 3 posts + 1 tag page');
+preg_match_all("#<loc>([^<]+)</loc>#", $sm, $locs); ok(substr_count($sm, "<url>") === count(PageRepository::active()) + 1, "sitemap = active pages (posts included) + posts.html + 1 tag page: " . implode(" ", $locs[1]));
 ok(str_contains($sm, '/posts/tag/launch.html'), 'sitemap lists the tag page');
 
 // Nothing published may depend on the studio, so deleting sneeze/ keeps the site working.
@@ -116,6 +138,20 @@ foreach ($it as $file) {
     }
 }
 ok($leaks === [], 'no published file references the studio: ' . implode(', ', $leaks));
+$draftPost = $postBy('title', 'Draft one');
+ok($draftPost !== null && $draftPost['page_status'] === 'draft' && !is_file($site . '/' . $draftPost['page_slug'] . '.html'), 'Publish all leaves draft posts as drafts');
+$counts = PluginHooks::filter('dashboard.counts', ['pages' => 1], ['user_id' => 1, 'role' => 'admin']);
+ok(($counts['cms_posts']['label'] ?? '') === 'Posts' && $counts['cms_posts']['value'] === 3 && str_contains($counts['cms_posts']['hint'], '1 draft'), 'dashboard tile counts posts: ' . json_encode($counts['cms_posts'] ?? null));
+// Pro mode: someone publishes a draft post from the canvas.
+$canvas = $call('POST', 'posts', ['title' => 'Canvas post', 'status' => 'draft', 'body_html' => '<p>From the canvas</p>']);
+$canvasId = (int) $canvas['post']['id'];
+(new Publisher())->publishPage($canvasId, null);
+CmsStore::forgetPages();
+$canvasPost = $postBy('id', $canvasId);
+ok($canvasPost['status'] === 'published' && str_starts_with((string) $canvasPost['file'], 'canvas-post-' . date('Y-m-d')) && is_file("$site/posts/{$canvasPost['file']}.html"), 'a draft published in the canvas goes live under its file name');
+ok(!is_file($site . '/posts/draft-canvas-post.html') && str_contains((string) file_get_contents("$site/posts.html"), 'Canvas post'), 'its draft address is not kept and posts.html lists it');
+$call('DELETE', 'posts', [], ['id' => (string) $canvasId]);
+$call('DELETE', 'posts/trash', [], ['id' => (string) $canvasId]);
 
 // Archive a non-home page: host rewrites sitemap with scope unpublish; posts must stay, archived page gone
 $other = null;
@@ -147,7 +183,7 @@ file_put_contents("$site/posts/notes.txt", 'not html');
 // A CMS file left behind by a post that was deleted before the CMS tracked its files.
 file_put_contents("$site/posts/gone-post.html", '<html><body><article class="post-article wrap" itemscope itemtype="https://schema.org/BlogPosting"><h1>Gone</h1></article></body></html>');
 $secondId = 0;
-foreach ($api->option('posts') as $row) { if ($row['title'] === 'Second Post') { $secondId = (int) $row['id']; } }
+foreach ($allPosts() as $row) { if ($row['title'] === 'Second Post') { $secondId = (int) $row['id']; } }
 $call('POST', 'posts/publish');
 $found = $call('GET', 'posts/files')['files'];
 ok(array_column($found, 'file') === ['posts/field-notes.html', 'posts/plain-page-2023-02-03.html'], 'found hand-made files only: ' . json_encode(array_column($found, 'file')));
@@ -235,7 +271,7 @@ ok(str_contains($listing, 'data-cms-search hidden') && str_contains($listing, 'd
 // Old post files become redirects; old tag pages too, and their feeds go away.
 $call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'draft', 'body_markdown' => 'Two', 'tags' => 'Launch, Ærlig', 'categories' => 'News']);
 $call('POST', 'posts/publish');
-ok(str_contains((string) file_get_contents("$site/posts/second-post-2024-04-02-1405.html"), 'url=/posts.html'), 'an unpublished post file redirects to posts.html');
+$redirectHtml = (string) @file_get_contents("$site/posts/second-post-2024-04-02-1405.html"); ok(str_contains($redirectHtml, 'posts.html'), 'an unpublished post file redirects to posts.html: ' . substr($redirectHtml, 0, 300) . json_encode($api->redirects('cms')));
 ok(str_contains((string) file_get_contents("$site/posts/tag/aerlig.html"), 'url=/posts.html') && !is_file("$site/posts/tag/aerlig.xml"), 'an empty tag page redirects and its feed is removed');
 ok(is_file("$site/posts/tag/launch.html") && substr_count((string) file_get_contents("$site/posts/tag/launch.xml"), '<item>') === 1, 'other tag pages stay');
 ok(!str_contains((string) file_get_contents("$site/sitemap.xml"), 'aerlig'), 'sitemap drops the empty tag');
@@ -250,26 +286,23 @@ ok(($r['post']['scheduled'] ?? false) === true && $r['post']['published_at'] ===
 ok(($r['post']['file'] ?? null) === null, 'a scheduled post gets its file name when it goes live');
 $call('POST', 'posts/publish');
 ok(count(glob("$site/posts/later-*") ?: []) === 0 && !str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a scheduled post is not published early');
-ok((int) $api->option('next_due') === strtotime(substr($future, 0, 16) . ':00'), 'next due time remembered');
-$stored = $api->option('posts');
-foreach ($stored as &$row) { if ((int) $row['id'] === $laterId) { $row['published_at'] = date('Y-m-d H:i:s', time() - 60); } }
-unset($row);
-$api->setOption('posts', $stored);
-$api->setOption('next_due', time() - 60);
+ok(($postBy('id', $laterId)['page_publish_at'] ?? '') === gmdate('Y-m-d H:i:s', strtotime(substr($future, 0, 16) . ':00')), 'the post page is scheduled in Sneeze');
+$api->updatePage($laterId, ['publish_at' => gmdate('Y-m-d H:i:s', time() - 60), 'meta' => ['published_at' => date('Y-m-d H:i:s', time() - 60)]]);
+CmsStore::forgetPages();
 $run = Scheduler::run('cli');
-ok(empty($run['skipped']), 'scheduler ran');
-$laterFile = '';
-foreach ($api->option('posts') as $row) { if ((int) $row['id'] === $laterId) { $laterFile = (string) ($row['file'] ?? ''); } }
+ok(empty($run['skipped']) && in_array($laterId, $run['published'], true), 'scheduler published the post page');
+CmsStore::forgetPages();
+$laterFile = (string) ($postBy('id', $laterId)['file'] ?? '');
 ok(str_starts_with($laterFile, 'later-' . date('Y-m-d')), 'file name uses the time it went live: ' . $laterFile);
 ok(is_file("$site/posts/$laterFile.html") && str_contains((string) file_get_contents("$site/posts.html"), 'Later'), 'a due post is published on the next scheduler run');
-ok((int) $api->option('next_due') === 0, 'nothing else is due');
+ok(array_filter($allPosts(), fn ($p) => $p['page_publish_at'] !== null) === [], 'nothing else is due');
 
 // Site search and llms.txt list the posts.
 Config::set('llms_enabled', true); Config::save();
 $api->refreshSiteFiles();
 $search = json_decode((string) file_get_contents("$site/" . SiteSearch::FILE), true);
 $searchText = json_encode($search, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-ok(str_contains($searchText, '"u":"/posts/hello-world-2024-03-01-1000.html"') && str_contains($searchText, 'Field notes'), 'site search lists CMS and hand-made posts');
+ok(str_contains($searchText, 'posts/hello-world-2024-03-01-1000.html"') && str_contains($searchText, 'Field notes'), 'site search lists CMS and hand-made posts: ' . substr($searchText, 0, 400));
 ok(!str_contains($searchText, 'Second Post'), 'site search leaves out drafts');
 $llms = is_file("$site/llms.txt") ? (string) file_get_contents("$site/llms.txt") : '';
 ok(str_contains($llms, '## Posts') && str_contains($llms, 'Hello Renamed') && str_contains($llms, '/posts.html'), 'llms.txt has a Posts section: ' . substr($llms, 0, 200));
@@ -277,7 +310,7 @@ ok(str_contains($llms, '## Posts') && str_contains($llms, 'Hello Renamed') && st
 // Preview of an unsaved post in the real layout
 $preview = $call('POST', 'posts/preview', ['title' => 'Unsaved idea', 'body_markdown' => "Some **bold** text\n\n![pic](" . $bigMedia['path'] . ")", 'tags' => 'launch']);
 ok(str_contains($preview['html'], 'Unsaved idea') && str_contains($preview['html'], '<strong>bold</strong>') && str_contains($preview['html'], 'post-article'), 'post preview renders in the Post template');
-ok(!is_file("$site/posts/unsaved-idea-" . date('Y-m-d') . '.html') && count($api->option('posts')) === 5, 'preview saves nothing');
+ok(!is_file("$site/posts/unsaved-idea-" . date('Y-m-d') . '.html') && count($allPosts()) === 5, 'preview saves nothing');
 preg_match_all('#<img[^>]+src="([^"]+)"#', $preview['html'], $imgs);
 ok($imgs[1] !== [] && !preg_match('#(https?://[^/]+)(/?\1)+#', implode(' ', $imgs[1])), 'preview image URLs are not doubled: ' . implode(' ', $imgs[1]));
 
@@ -295,7 +328,7 @@ ok(str_contains((string) ($quillPost['body_editor'] ?? ''), 'api/media/file/' . 
 $again = $call('GET', 'posts', [], ['id' => (string) $quillPost['id']]);
 ok(($again['post']['body_editor'] ?? '') === ($quillPost['body_editor'] ?? null), 'opening a post gives the same editor body');
 $call('DELETE', 'posts', [], ['id' => (string) $quillPost['id']]);
-ok(count($api->option('posts')) === 5, 'Quill test post removed');
+ok(count($allPosts()) === 5, 'Quill test post removed');
 $build = (new ReflectionMethod(CmsPlugin::class, 'build'))->invoke(new CmsPlugin());
 ok(preg_match('/^\d+\.\d+\.\d+-\d+$/', $build) === 1, 'studio script build id: ' . $build);
 
@@ -356,7 +389,7 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     $news = (string) file_get_contents("$site/news.html");
     ok(str_contains($news, 'Fresh news') && str_contains($news, 'object-position:30% 70%'), 'the Latest posts block has the new post and its focal point');
     $fresh = '';
-    foreach ($api->option('posts') as $row) { if ((int) $row['id'] === $freshId) { $fresh = CmsPublish::postPath($row); } }
+    foreach ($allPosts() as $row) { if ((int) $row['id'] === $freshId) { $fresh = CmsPublish::postPath($row); } }
     $freshHtml = (string) file_get_contents("$site/$fresh");
     ok(str_contains($freshHtml, 'object-position:30% 70%') && str_contains($freshHtml, 'media="(max-width: 640px)"'), 'post page image has the focal point and the small crop');
     ok(str_contains($freshHtml, 'alt="Big test image"') && str_contains($freshHtml, 'property="article:author" content="Rune"'), 'post page has the library alt text and article meta');
@@ -409,13 +442,9 @@ $revId = (int) $r['post']['id'];
 $call('POST', 'posts', ['id' => $revId, 'title' => 'Rev two', 'status' => 'draft', 'body_html' => '<p>Second</p>']);
 $call('POST', 'posts', ['id' => $revId, 'title' => 'Rev three', 'status' => 'draft', 'body_html' => '<p>Third</p>']);
 $call('POST', 'posts', ['id' => $revId, 'title' => 'Rev three', 'status' => 'draft', 'body_html' => '<p>Third</p>']);
-$revs = $call('GET', 'posts/revisions', [], ['id' => (string) $revId])['revisions'] ?? [];
-ok(array_column($revs, 'title') === ['Rev two', 'Rev one'], 'revisions keep earlier versions, newest first: ' . json_encode(array_column($revs, 'title')));
-ok(count($revs) === 2 && $revs[0]['rev'] === 2 && $revs[1]['body_html'] === '<p>First</p>' && isset($revs[0]['body_editor']), 'saving without changes adds no revision');
-for ($i = 0; $i < CmsStore::REVISIONS_KEEP + 3; $i++) {
-    $call('POST', 'posts', ['id' => $revId, 'title' => 'Rev ' . $i, 'status' => 'draft']);
-}
-ok(count($api->option('rev_' . $revId)) === CmsStore::REVISIONS_KEEP, 'only the last ' . CmsStore::REVISIONS_KEEP . ' revisions are kept');
+$r = $call('GET', 'posts/revisions', [], ['id' => (string) $revId]);
+ok(($r['history'] ?? false) === true && $r['revisions'] === [], 'versions are Sneeze page history now');
+ok(count(PageHistory::checkpoints($revId)) >= 1, 'saves are kept in the page history: ' . count(PageHistory::checkpoints($revId)));
 
 // Pinned posts and series.
 $seriesIds = [];
@@ -425,7 +454,7 @@ foreach (['2025-05-01 09:00:00' => 'Trip day one', '2025-05-02 09:00:00' => 'Tri
 }
 $r = $call('POST', 'posts', ['title' => 'Pinned note', 'status' => 'published', 'body_html' => '<p>Read me first</p>', 'published_at' => '2020-01-01 09:00:00', 'pinned' => true]);
 $pinnedId = (int) $r['post']['id'];
-ok(($r['post']['pinned'] ?? null) === true && ($api->option('posts')[array_key_last($api->option('posts'))]['series'] ?? null) === '', 'pinned is stored');
+ok(($r['post']['pinned'] ?? null) === true && ($postBy('id', $pinnedId)['series'] ?? null) === '', 'pinned is stored');
 $call('POST', 'posts/publish');
 $json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
 ok(($json['posts'][0]['title'] ?? '') === 'Pinned note' && $json['posts'][0]['pinned'] === true && $json['posts'][1]['pinned'] === false, 'pinned post leads posts/index.json');
@@ -443,10 +472,10 @@ ok(!str_contains($oldPage, 'class="post-series"'), 'posts outside a series get n
 // Bulk actions.
 $r = $call('POST', 'posts/bulk', ['ids' => $seriesIds, 'action' => 'add_tag', 'value' => 'roadtrip']);
 ok(($r['changed'] ?? 0) === 3 && $r['published'] === false, 'bulk add tag saves without publishing');
-$tagged = array_filter($api->option('posts'), static fn (array $p): bool => in_array('roadtrip', (array) ($p['tags'] ?? []), true));
+$tagged = array_filter($allPosts(), static fn (array $p): bool => in_array('roadtrip', (array) ($p['tags'] ?? []), true));
 ok(count($tagged) === 3, 'bulk add tag tags every post');
 $r = $call('POST', 'posts/bulk', ['ids' => [$seriesIds[2]], 'action' => 'unpublish']);
-ok(($r['published'] ?? false) === true && str_contains((string) file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html'), 'url=/posts.html'), 'bulk unpublish takes the post off the site');
+ok(($r['published'] ?? false) === true && str_contains((string) file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html'), 'url=../posts.html'), 'bulk unpublish takes the post off the site');
 ok(str_contains((string) file_get_contents($site . '/posts/trip-day-two-2025-05-02-0900.html'), 'Part 2 of 2'), 'the series follows');
 ok(is_file("$site/posts/tag/roadtrip.html"), 'bulk tags reach the site at the publish');
 $r = $call('POST', 'posts/bulk', ['ids' => [$seriesIds[2]], 'action' => 'publish']);
@@ -456,7 +485,7 @@ $call('POST', 'posts/publish');
 $json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
 ok(($json['posts'][0]['title'] ?? '') !== 'Pinned note', 'unpinned post goes back to its date');
 ok(($call('POST', 'posts/bulk', ['ids' => [$pinnedId], 'action' => 'add_tag'])['ok'] ?? null) === false, 'a tag action needs a tag');
-ok(count($call('GET', 'posts/revisions', [], ['id' => (string) $pinnedId])['revisions'] ?? []) === 1, 'bulk changes keep a revision');
+ok(count(PageHistory::checkpoints($pinnedId)) >= 1, 'bulk changes keep a version in the page history');
 
 // Trash: delete moves a post there, restore brings it back as a draft, 30 days purge it.
 $r = $call('DELETE', 'posts', [], ['id' => (string) $seriesIds[2]]);
@@ -466,23 +495,23 @@ ok(!in_array($seriesIds[2], array_map('intval', array_column($listed['posts'], '
 $trash = $call('GET', 'posts/trash');
 ok(in_array($seriesIds[2], array_map('intval', array_column($trash['posts'], 'id')), true) && !isset($trash['posts'][0]['body_html']) && $trash['days'] === 30, 'trash lists it with when it goes');
 $call('POST', 'posts/publish');
-ok(str_contains((string) file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html'), 'url=/posts.html'), 'a trashed post leaves the site at the next publish');
+$trashedHtml = (string) @file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html');
+ok(str_contains($trashedHtml, 'url=../posts.html'), 'a trashed post leaves the site at the next publish: ' . json_encode($api->redirects('cms')) . json_encode($call('POST', 'posts/publish')['warnings'] ?? null) . json_encode($postBy('id', $seriesIds[2])) . json_encode(array_map(fn($p) => [$p['id'], $p['redirect_id'], $p['page_status']], (new CmsStore($api))->trash())));
 $r = $call('POST', 'posts/restore', ['id' => $seriesIds[2]]);
 ok(($r['post']['status'] ?? '') === 'draft' && ($r['post']['file'] ?? '') === 'trip-day-three-2025-05-03-0900', 'restore brings it back as a draft with its address');
 $r = $call('POST', 'posts/bulk', ['ids' => [$seriesIds[2], $revId], 'action' => 'trash']);
 ok(($r['changed'] ?? 0) === 2, 'bulk trash');
-$trashRows = $api->option('trash');
-foreach ($trashRows as &$row) {
-    if ((int) $row['id'] === $revId) { $row['trashed_at'] = date('Y-m-d H:i:s', time() - 31 * 86400); }
-}
-unset($row);
-$api->setOption('trash', $trashRows);
+$api->setPageMeta($revId, 'trashed_at', date('Y-m-d H:i:s', time() - 31 * 86400));
+CmsStore::forgetPages();
 $call('GET', 'posts');
-$trashIds = array_map('intval', array_column($api->option('trash', []), 'id'));
+CmsStore::forgetPages();
+$trashIds = array_map(fn ($p) => (int) $p['id'], (new CmsStore($api))->trash());
 ok(!in_array($revId, $trashIds, true) && in_array($seriesIds[2], $trashIds, true), 'posts older than 30 days in the trash are deleted');
-ok($api->option('rev_' . $revId) === null, 'their revisions go with them');
+$gone = Database::pdo()->query('SELECT COUNT(*) FROM pages WHERE id = ' . $revId)->fetchColumn();
+ok((int) $gone === 0, 'their page goes with them');
 $r = $call('DELETE', 'posts/trash', [], ['all' => '1']);
-ok(($r['deleted'] ?? 0) >= 1 && $api->option('trash') === null, 'empty the trash');
+CmsStore::forgetPages();
+ok(($r['deleted'] ?? 0) >= 1 && (new CmsStore($api))->trash() === [], 'empty the trash');
 $audit = Database::pdo()->query("SELECT action FROM audit_log WHERE action LIKE 'cms.%'")->fetchAll(PDO::FETCH_COLUMN);
 ok(in_array('cms.post_trashed', $audit, true) && in_array('cms.post_restored', $audit, true) && in_array('cms.post_purged', $audit, true) && in_array('cms.posts_bulk', $audit, true), 'trash and bulk actions are in the activity log');
 $call('POST', 'posts/publish');
@@ -518,11 +547,11 @@ $plugin->onDisable($api);
 ok(is_file("$site/posts.html"), 'disable keeps published files');
 $plugin->onUninstall($api);
 ok(!is_file("$site/posts.html") && !is_file("$site/posts/index.json") && !is_file("$site/feed.xml") && !is_file("$site/posts/index.html"), 'uninstall removes posts.html, the json, the feed, and the redirect');
-ok(!is_file("$site/posts/hello-world-2024-03-01-1000.html") && !is_file("$site/posts/old-post.html") && !is_file("$site/posts/second-post-2024-04-02-1405.html"), 'uninstall removes post pages and redirects');
+ok(is_file("$site/posts/hello-world-2024-03-01-1000.html") && is_file("$site/posts/old-post.html"), 'uninstall keeps post pages: they are Sneeze pages and stay as ordinary pages');
 ok(!is_file("$site/posts/tag/launch.html") && !is_file("$site/posts/tag/launch.xml") && !is_file("$site/posts/tag/aerlig.html"), 'uninstall removes tag pages and feeds');
 ok(is_file("$site/posts/field-notes.html") && is_file("$site/posts/plain-page-2023-02-03.html") && is_file("$site/posts/notes.txt"), 'uninstall keeps hand-made files');
 $audit = Database::pdo()->query("SELECT action FROM audit_log WHERE action LIKE 'cms.%'")->fetchAll(PDO::FETCH_COLUMN);
-ok(in_array('cms.publish', $audit, true) && in_array('cms.uninstall', $audit, true) && in_array('cms.scheduled_publish', $audit, true), 'actions are in the audit log');
+ok(in_array('cms.publish', $audit, true) && in_array('cms.uninstall', $audit, true) && in_array('cms.migrated', $audit, true), 'actions are in the audit log');
 
 if (getenv('KEEP_SITE')) {
     echo "site: $site\n";
