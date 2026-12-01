@@ -302,3 +302,7 @@
 .cms-body-editor .ql-container.ql-snow { min-height: 18rem; }
 .cms-body-editor .ql-editor { min-height: 18rem; }
 .cms-body-editor .ql-editor img { max-width: 100%; height: auto; }
+
+/* CMS box in the page settings */
+.cms-page-panel p { margin: 0 0 .5rem; font-size: .85rem; }
+.cms-page-panel p:last-child { margin-bottom: 0; }

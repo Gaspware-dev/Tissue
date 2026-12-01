@@ -13,6 +13,9 @@ class CmsPublish
     /** Site-relative path of the post list that posts.html loads. */
     public const JSON_PATH = 'posts/index.json';
 
+    /** Slug prefix of everything the CMS publishes besides posts.html. */
+    public const POSTS_PREFIX = 'posts/';
+
     /**
      * File name (without .html) of a post under posts/. Posts published before file names
      * were stored keep their slug, so old links still work.
@@ -28,7 +31,43 @@ class CmsPublish
     /** @param array<string, mixed> $post */
     public static function postPath(array $post): string
     {
+        // Sneeze pages listed on posts.html keep their own address.
+        $path = trim((string) ($post['path'] ?? ''));
+        if ($path !== '') {
+            return $path;
+        }
         return 'posts/' . self::postFile($post) . '.html';
+    }
+
+    /** Fields whose before and after values the activity log shows for an edited post. */
+    private const AUDITED_FIELDS = ['title', 'slug', 'status', 'published_at', 'excerpt', 'featured_image', 'author_name', 'categories', 'tags', 'seo_title', 'seo_description', 'robots'];
+
+    /**
+     * details.changes for audit(): field => [before, after] for the fields that changed, cut to
+     * 120 characters, and the body as its reading time before and after, so the entry stays small.
+     *
+     * @param array<string, mixed>|null $before
+     * @param array<string, mixed> $after
+     * @return array<string, array{0: mixed, 1: mixed}>
+     */
+    public static function auditChanges(?array $before, array $after): array
+    {
+        $flat = static function (mixed $v): string {
+            $text = is_array($v) ? implode(', ', array_map('strval', $v)) : trim((string) $v);
+            return mb_strlen($text) > 120 ? mb_substr($text, 0, 117) . '…' : $text;
+        };
+        $out = [];
+        foreach (self::AUDITED_FIELDS as $field) {
+            $old = $before === null ? '' : $flat($before[$field] ?? '');
+            $new = $flat($after[$field] ?? '');
+            if ($old !== $new) {
+                $out[$field] = [$old, $new];
+            }
+        }
+        if ($before !== null && (string) ($before['body_html'] ?? '') !== (string) ($after['body_html'] ?? '')) {
+            $out['body'] = [self::readingMinutes($before) . ' min', self::readingMinutes($after) . ' min'];
+        }
+        return $out;
     }
 
     /**
@@ -109,6 +148,57 @@ HTML;
                 || preg_match('/\bsrc\s*=\s*([^\s>]+)/i', $tag, $src)) {
                 $out[(int) $i[1]] = html_entity_decode($src[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
             }
+        }
+        return $out;
+    }
+
+    /**
+     * What Sneeze's media pipeline added around each <img data-cms-i="N">: the inline style
+     * (object-position from the image's focal point), srcset and sizes, and the <source>s of a
+     * <picture> (WebP, and the small and medium crops set in the media library). URLs are as
+     * compiled, relative to the site root; $url makes them public.
+     *
+     * @param callable(string): string $url
+     * @return array<int, array{style: string, srcset: string, sizes: string, sources: list<array{media: string, type: string, srcset: string}>}>
+     */
+    public static function resolvedImageDetails(string $html, callable $url): array
+    {
+        $attr = static function (string $tag, string $name): string {
+            if (preg_match('/\s' . $name . '\s*=\s*"([^"]*)"/i', $tag, $m) || preg_match("/\\s" . $name . "\\s*=\\s*'([^']*)'/i", $tag, $m)) {
+                return html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+            return '';
+        };
+        $srcset = static function (string $value) use ($url): string {
+            $parts = [];
+            foreach (array_filter(array_map('trim', explode(',', $value))) as $candidate) {
+                $bits = preg_split('/\s+/', $candidate, 2) ?: [];
+                $parts[] = $url((string) $bits[0]) . (isset($bits[1]) ? ' ' . $bits[1] : '');
+            }
+            return implode(', ', $parts);
+        };
+        $out = [];
+        if (!preg_match_all('#(?:<picture\b[^>]*>((?:(?!</picture>|<img\b).)*))?(<img\b[^>]*>)#is', $html, $found, PREG_SET_ORDER)) {
+            return $out;
+        }
+        foreach ($found as $match) {
+            $tag = $match[2];
+            if (!preg_match('/\bdata-cms-i\s*=\s*["\']?(\d+)/i', $tag, $i)) {
+                continue;
+            }
+            $sources = [];
+            if (($match[1] ?? '') !== '' && preg_match_all('/<source\b[^>]*>/i', $match[1], $tags)) {
+                foreach ($tags[0] as $source) {
+                    $sources[] = ['media' => $attr($source, 'media'), 'type' => $attr($source, 'type'), 'srcset' => $srcset($attr($source, 'srcset'))];
+                }
+            }
+            $own = $attr($tag, 'srcset');
+            $out[(int) $i[1]] = [
+                'style' => $attr($tag, 'style'),
+                'srcset' => $own === '' ? '' : $srcset($own),
+                'sizes' => $attr($tag, 'sizes'),
+                'sources' => $sources,
+            ];
         }
         return $out;
     }

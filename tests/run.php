@@ -9,6 +9,7 @@ require_once __DIR__ . '/../src/CmsPublish.php';
 require_once __DIR__ . '/../src/CmsDesign.php';
 require_once __DIR__ . '/../src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/../src/CmsScan.php';
+require_once __DIR__ . '/../src/CmsBlocks.php';
 
 $failures = 0;
 
@@ -537,6 +538,41 @@ checkSame(CmsScan::parse('<p>x</p>', 'plain.html', 1700000000, $url)['published_
 checkSame(CmsScan::parse('<meta name="robots" content="noindex, follow">', 'x.html', 0, $url), null, 'noindex pages are skipped');
 check(CmsScan::looksLikeCmsOutput('<article class="post-article wrap" itemtype="https://schema.org/BlogPosting">'), 'CMS output is recognised');
 check(!CmsScan::looksLikeCmsOutput('<article class="post">'), 'other html is not CMS output');
+
+// Dynamic blocks
+$rows = [
+    ['title' => 'C', 'href' => '/c', 'published_at' => '2026-03-01 10:00:00', 'tags' => ['Launch', 'b'], 'categories' => ['News']],
+    ['title' => 'B', 'href' => '/b', 'published_at' => '2026-02-01 10:00:00', 'tags' => ['launch'], 'categories' => []],
+    ['title' => 'A', 'href' => '/a', 'published_at' => '2025-12-24 10:00:00', 'tags' => [], 'categories' => ['News']],
+];
+$href = static fn (string $kind, string $name): string => "/posts/$kind/" . CmsPublish::termSlug($name) . '.html';
+$latest = CmsBlocks::data(CmsBlocks::LATEST, ['limit' => 2, 'images' => 'No'], $rows, $href, '/posts.html');
+check(array_column($latest['posts'], 'title') === ['C', 'B'] && $latest['show_image'] === false && $latest['show_date'] === true, 'latest posts: limit and switches');
+$latest = CmsBlocks::data(CmsBlocks::LATEST, ['tag' => 'LAUNCH', 'category' => 'news'], $rows, $href, '/posts.html');
+check(array_column($latest['posts'], 'title') === ['C'], 'latest posts: tag and category filters');
+check(CmsBlocks::data(CmsBlocks::LATEST, [], [], $href, '/p')['has_posts'] === false, 'latest posts: empty');
+$terms = CmsBlocks::data(CmsBlocks::TAGS, ['kind' => 'Tags'], $rows, $href, '/posts.html')['terms'];
+check($terms[0] === ['name' => 'Launch', 'href' => '/posts/tag/launch.html', 'count' => 2] && count($terms) === 2, 'tag list: merged spellings, counts, most used first');
+check(CmsBlocks::data(CmsBlocks::TAGS, ['kind' => 'Categories'], $rows, $href, '/p')['terms'][0]['href'] === '/posts/category/news.html', 'tag list: categories');
+$archive = CmsBlocks::data(CmsBlocks::ARCHIVE, [], $rows, $href, '/p');
+check(array_column($archive['groups'], 'label') === ['March 2026', 'February 2026', 'December 2025'] && $archive['groups'][0]['count'] === 1, 'archive: by month, newest first');
+check(array_column(CmsBlocks::data(CmsBlocks::ARCHIVE, ['group' => 'Year'], $rows, $href, '/p')['groups'], 'count') === [2, 1], 'archive: by year');
+check(CmsBlocks::kind('cms-latest-posts') === CmsBlocks::LATEST && CmsBlocks::kind('cms_archive') === CmsBlocks::ARCHIVE && CmsBlocks::kind('hero') === null, 'block kinds by normalised slug');
+check(CmsBlocks::treeShowsPosts([['block_type' => ['slug' => 'columns'], 'children' => [['block_type' => ['slug' => 'cms-tag-list']]]]]), 'nested post blocks are found');
+check(!CmsBlocks::treeShowsPosts([['block_type' => ['slug' => 'hero'], 'children' => []]]), 'pages without post blocks are not marked');
+
+// Media details read back from a compiled document
+$compiled = '<picture><source type="image/webp" media="(max-width: 640px)" srcset="uploads/a-crop-sm.webp"><source media="(max-width: 640px)" srcset="uploads/a-crop-sm.png"><img data-cms-i="0" src="uploads/a.png" style="object-position:30% 70%" srcset="uploads/a.png 300w, uploads/a-600.png 600w" sizes="100vw"></picture><img data-cms-i="1" src="data:image/png;base64,AA==">';
+$details = CmsPublish::resolvedImageDetails($compiled, static fn (string $u): string => '/' . $u);
+check($details[0]['style'] === 'object-position:30% 70%' && $details[0]['srcset'] === '/uploads/a.png 300w, /uploads/a-600.png 600w', 'image details: focal style and srcset');
+check(count($details[0]['sources']) === 2 && $details[0]['sources'][1] === ['media' => '(max-width: 640px)', 'type' => '', 'srcset' => '/uploads/a-crop-sm.png'], 'image details: crop sources');
+check($details[1] === ['style' => '', 'srcset' => '', 'sizes' => '', 'sources' => []], 'image details: plain image');
+
+// Activity log changes
+$changes = CmsPublish::auditChanges(['title' => 'Old', 'status' => 'draft', 'tags' => ['a'], 'body_html' => '<p>x</p>'], ['title' => 'New', 'status' => 'draft', 'tags' => ['a', 'b'], 'body_html' => '<p>y</p>']);
+check($changes['title'] === ['Old', 'New'] && $changes['tags'] === ['a', 'a, b'] && !isset($changes['status']) && isset($changes['body']), 'audit changes list what changed');
+check(CmsPublish::auditChanges(null, ['title' => 'T'])['title'] === ['', 'T'], 'audit changes for a new post');
+check(CmsPublish::postPath(['path' => 'about.html', 'file' => 'x']) === 'about.html', 'listed pages keep their own address');
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");

@@ -1,6 +1,6 @@
 # CMS
 
-A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 5 (manifest `"api": 5`, see [Plugin-API-5](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-5)) and talks to the host only through `PluginApi`.
+A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 5 (manifest `"api": 5`, see [Plugin-API-v5](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-v5)) and talks to the host only through `PluginApi`. It uses the later additions to API 5 (page fields, `block.data`, `head.tags`, `renderFeed`, `rebuildPages`, slug prefixes) when the host has them, and still runs on the first API 5 release without them.
 
 ## Install
 
@@ -8,7 +8,7 @@ Zip this directory so `plugin.json` sits at the archive root, then upload that z
 
 You can also copy this directory to `sneeze/data/plugins/cms` and enable it there. The copy lives under `data/plugins`, so Update Sneeze leaves it in place.
 
-The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 5. It has no Composer dependencies. Version 1.3 of this plugin is the last one for API 1 hosts.
+The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 5. On a Sneeze from before the API 5 additions, pages cannot be listed on posts.html, the Latest posts, Tag list and Post archive blocks show the posts as of the page's last publish only, and the feeds are written by the plugin itself. It has no Composer dependencies. Version 1.3 of this plugin is the last one for API 1 hosts.
 
 ## Posts
 
@@ -18,7 +18,7 @@ The body is written in the same text editor as the rest of the studio (Quill), a
 
 ### Writing
 
-- **Images.** **Insert image** (or the image button in the editor toolbar) opens the studio media library and puts the image at the cursor. **Upload image**, or dropping or pasting image files into the body, uploads them with the studio upload queue, tags them `cms`, and inserts them. Images show in the editor straight away. The featured image has **Library** and **Upload** buttons, and the Open Graph image a **Library** button. The post stores the image’s public `uploads/…` path, so published pages never point at the studio.
+- **Images.** The media library's focal point and small and medium crops apply to the featured image on post pages, the server-rendered lists, and the blocks (Sneeze adds them when it compiles), and `posts/index.json` carries them too (`image_style`, `image_srcset`, `image_sources`) so the list `posts.html` redraws keeps them. The featured image's alt text comes from the library (`{{post.image_alt}}`). **Insert image** (or the image button in the editor toolbar) opens the studio media library and puts the image at the cursor. **Upload image**, or dropping or pasting image files into the body, uploads them with the studio upload queue, tags them `cms`, and inserts them. Images show in the editor straight away. The featured image has **Library** and **Upload** buttons, and the Open Graph image a **Library** button. The post stores the image’s public `uploads/…` path, so published pages never point at the studio.
 - **Preview** shows the post as it is in the form, inside the real Post template with the saved layout options, the site header and footer, tags, and older, newer, and related posts. Nothing is saved or published.
 - **Scheduling.** Set the status to Published and pick a future publish date. The post stays off the site (no file, not on `posts.html`, not in feeds, tag pages, or the sitemap) until that time. It goes live on the first run of Sneeze’s scheduler after that time (the `scheduler.run` hook): on the minute when a cron job calls Sneeze, otherwise the next time someone uses the studio.
 
@@ -31,6 +31,20 @@ A post gets its file name the first time it goes live: `posts/{title}-{YYYY-MM-D
 Each tag and category gets its own page and RSS feed: `posts/tag/{tag}.html` and `posts/tag/{tag}.xml`, `posts/category/{category}.html` and `.xml`. They use the same Posts template, list only that tag’s posts, and are in the sitemap. Tags on post pages link to them. Turn them off in Post design to link tags to `posts.html?tag=…` instead. The old `posts/index.html` is now a redirect to `posts.html`. If a Sneeze page with slug `posts` exists, that page keeps `posts.html` and the CMS does not overwrite it.
 
 Everything the plugin publishes is a plain static file: post HTML, `posts.html` and the tag pages with an inline script, `posts/index.json`, the feeds, and images in the published asset folder (small images are inlined). Nothing calls the studio, so deleting the `sneeze/` folder leaves posts, the list, the feed, and the sitemap working.
+
+### Pages listed with the posts
+
+Any Sneeze page can show up with the posts. Open the page settings and tick **List on posts.html**. The fields below it are the page's post details: **Post author**, **Post date** (empty uses the date the page was published), **Post category**, **Post tags**, and **Post image** (shown in post lists, and the page's social image when SEO & social has none). The **CMS** box under them says whether the page is listed, shows posts, or owns `posts.html`.
+
+The page keeps its own address. When it is published, `posts.html`, `posts/index.json`, the feeds, and the tag and category pages are rewritten to include it, and the page gets article tags in its `<head>` (`article:published_time`, `article:author`, `article:section`, `article:tag`, `og:type` article). It is already in the sitemap, site search and llms.txt as a page, so it is not added there twice. Renaming it moves it on the list at its next publish and is logged with the old and new address. Untick the box and publish to take it off.
+
+### Blocks that list posts
+
+Three blocks in the **cms** group show posts on any page: **Latest posts** (how many, filter by tag or category, images, dates, excerpts, a link to all posts), **Tag list** (tags or categories, linked to their pages, with counts), and **Post archive** (posts grouped by month or year). They list CMS posts, hand-made files, and listed pages, and are filled in when the page is compiled (the `block.data` hook). A page that uses one is remembered when it is saved, and **Publish posts** (and a scheduled post going live) republishes those pages with `rebuildPages()`, so they never show an old list. A global section with one of these blocks makes every page republish.
+
+The site gets a link to the posts feed in every page's `<head>` once `feed.xml` exists.
+
+The `posts/` address prefix is reserved for the CMS: the studio refuses to create or rename a page into `posts/…`. Sneeze also refuses a new page with the slug `posts` itself; a `posts` page that already exists keeps working and keeps `posts.html`.
 
 ### Hand-made files in posts/
 
@@ -75,7 +89,9 @@ Drafts and scheduled posts stay out of the built-in cache and out of the static 
 
 Posts are also in Sneeze’s own site search (`search-index.json`, which the Search block reads) through `search.entries`, and in `llms.txt` under a **Posts** heading through `llms.entries`, hand-made files included. Publish posts refreshes those files with `refreshSiteFiles()`, together with the sitemap.
 
-Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving and deleting posts, and saving the design are written to the audit log as `cms.*`.
+`feed.xml` and the tag and category feeds are RSS rendered by Sneeze (`renderFeed()`), so other plugins can add entries through `feed.entries` (feed id `cms`, or `cms:posts/tag/{tag}.xml`).
+
+Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving and deleting posts, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
 
 ## Remote sources
 
@@ -96,10 +112,12 @@ Removing the plugin’s data, or deleting the plugin, runs its uninstall step: i
 The studio script `assets/cms.js` is a small loader that imports `assets/cms-app.js` with the plugin version in the URL. The studio serves plugin assets with an hour of browser caching and no version, so without this a browser could keep running the previous version’s script against the new workspace after an update. The editors come from the studio page itself: `window.Quill`, `window.CodeMirror`, and the studio’s own `editors.js` module for the Visual editors setting. The plugin API does not expose these, so the plugin finds `editors.js` next to the studio’s `admin.js`, and falls back to plain text boxes if it is not there.
 
 
-Hand-made files in `posts/` are found with `listSiteFiles()` and read with `readSiteFile()`; the plugin never touches the site folder directly. Other calls: `writeSiteFile`, `removeSiteFile`, `refreshSiteFiles`, `compileDocument`, `audit`, the media picker and upload in the studio, and the hooks `compile.context`, `compile.blocks`, `sitemap.urls`, `search.entries`, `llms.entries`, `publish.finished`, `scheduler.run`, `media.replaced`, and `deploy.files`.
+Hand-made files in `posts/` are found with `listSiteFiles()` and read with `readSiteFile()`; the plugin never touches the site folder directly. Other calls: `writeSiteFile`, `removeSiteFile`, `refreshSiteFiles`, `compileDocument`, `audit` (with details), `media`, the media picker and upload in the studio, and the hooks `compile.context`, `compile.blocks`, `sitemap.urls`, `search.entries`, `llms.entries`, `publish.finished`, `scheduler.run`, `media.replaced`, and `deploy.files`.
+
+When the host has them: `pageField`, `pageSettingsPanel`, `pageMeta`, `setPageMeta`, `pagesWithMeta`, `rebuildPages`, `renderFeed`, `reserveSlugPrefix`, the hooks `block.data`, `head.tags`, and `page.saved` (with `old_slug`), and the studio events `page`, `saved`, and `publish`. Without them the blocks are filled through `compile.blocks` and the feeds are written by the plugin.
 
 ## Tests
 
-`php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, and template upgrades. It does not boot Sneeze.
+`php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, template upgrades, the Latest posts, Tag list and Post archive data, the image details read back from compiled HTML, and activity log changes. It does not boot Sneeze.
 
-`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, saving a body from the text editor (library images stored by their public path), the deploy file set, the audit log, uninstall, and that no published file points at the studio.
+`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, saving a body from the text editor (library images stored by their public path), the deploy file set, the audit log, uninstall, and that no published file points at the studio. On a host with the API 5 additions it also checks page fields and listed pages, the three blocks and their republishing, article and feed tags, focal points and crops in post pages and the json, `renderFeed`, renames, and the activity log details; on an older host it checks the blocks through `compile.blocks`.
