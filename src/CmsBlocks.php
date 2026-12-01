@@ -64,7 +64,8 @@ final class CmsBlocks
     {
         $data['posts_url'] = $postsUrl;
         if ($kind === self::LATEST) {
-            $matching = $items;
+            // Pinned posts come first, then the newest.
+            $matching = CmsPublish::pinnedFirst($items);
             foreach (['tag' => 'tags', 'category' => 'categories'] as $field => $list) {
                 $want = trim((string) ($data[$field] ?? ''));
                 if ($want !== '') {

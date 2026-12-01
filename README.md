@@ -12,7 +12,27 @@ The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 5. On a Sn
 
 ## Posts
 
-Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, body, excerpt, featured image, author, categories, tags, publish date, and SEO fields. Posts are stored in this plugin’s options.
+Editors and admins both get the CMS workspace, listed under Content in the studio sidebar. A post has a title, slug, status, body, excerpt, featured image, author, categories, tags, series, a pin, publish date, and SEO fields. Posts are stored in this plugin’s options.
+
+### The post list
+
+The Posts tab lists every post in a table with its status, categories and tags, and date. Filter it to Published, Scheduled, Drafts, Pinned, or Trash, and search titles, tags and series. Tick posts (or the box in the header for every post shown) to act on them together: **Publish**, **Unpublish**, **Pin** or **Unpin**, **Add a tag**, **Remove a tag**, **Add a category**, **Set the category**, **Put in a series**, or **Move to trash**. Publish and Unpublish also publish the post files, so the site follows straight away; the other actions only save, like editing a post, and **Publish posts** puts them on the site. A post with edits that were never saved shows **Unsaved edits**.
+
+### The post editor
+
+**New post**, or clicking a post, opens the post on a page of its own (the address ends in `#post-12`, so a reload comes back to it). The title and the body fill the middle; everything else is in the sidebar on the right: **Publishing** (status, publish date, pin, slug), **Categories, tags and series**, **Featured image** (with a thumbnail, Library, Upload, Remove), **Excerpt**, **Author**, **SEO and social** (a search result preview and length counters for the SEO title and meta description, the social image, canonical URL, and search engine visibility), and **Revisions**. **Save** stores the post; **Save and publish** sets it to Published, saves it, and publishes the post files. Ctrl+S or Cmd+S saves. **← All posts** goes back to the list.
+
+**Autosave.** Edits that are not saved yet are kept in this browser a second after you stop typing, per post. Open the post again, even after closing the studio, and the editor offers to restore them. Saving clears them.
+
+**Revisions.** Every save keeps the version before it, up to the last 25 per post (bulk actions keep one too). Click one under **Revisions** to see what is different from the editor now: the fields that changed, and the body text word by word. **Restore this version** puts its content in the editor, keeping the current status, date and pin; save to keep it.
+
+**Trash.** Deleting a post moves it to the trash. It leaves the site at the next publish (its file becomes a redirect to `posts.html`, as before) and stays in the Trash filter for 30 days, then it and its revisions are deleted for good. **Restore** brings it back as a draft at its old address. **Delete for good** and **Empty trash** do not wait.
+
+### Pinned posts and series
+
+A pinned post comes first on `posts.html`, the tag and category pages, `posts/index.json`, and **Latest posts** blocks, with a **Pinned** label on the default list. Feeds, the older and newer links, and related posts stay in date order.
+
+Posts with the same **Series** name (case does not matter) form a series, ordered by publish date. Each post page in it gets a box that says **Part 2 of 4 in “Road trip”** and lists every part, and links to the previous and next part under the text. The text and labels are layout options under Post design. Templates get `{{post.series.label}}`, `{{post.series.part}}`, `{{post.series.total}}`, `{{#each post.series.parts}}` (`{{title}}`, `{{href}}`, `{{part}}`, `{{is_current}}`), `{{post.series.previous}}` and `{{post.series.next}}`; list items get `{{pinned}}`.
 
 The body is written in the same text editor as the rest of the studio (Quill), and the code in Post design and the source field mapping use the studio’s code editor (CodeMirror). Both follow the studio’s **Visual editors** setting: with it off, the body is a plain HTML box and code is edited in plain text boxes. Posts written in Markdown by earlier versions open in the text editor and are saved as HTML from then on.
 
@@ -73,7 +93,7 @@ Open the CMS workspace and choose **Post design** (admins only, like the Library
 
 The options are read by the default templates through `{{cms.…}}` fields. If a template's code no longer uses them, the Design tab says so and the options do nothing until you reset it.
 
-The two templates are still ordinary Sneeze templates named Post and Posts, so they also appear in the Library. A template that still matches an earlier built-in default is upgraded automatically when the plugin updates. One you have edited is left alone.
+Templates that still match the 2.2.0 defaults are upgraded to the 2.2.1 ones, which add the series box and the Pinned label. The two templates are still ordinary Sneeze templates named Post and Posts, so they also appear in the Library. A template that still matches an earlier built-in default is upgraded automatically when the plugin updates. One you have edited is left alone.
 
 On `posts.html` and the tag pages, the script redraws the element with `data-cms-posts="{{listing.json}}"` from `posts/index.json`, keeping only posts with its `data-cms-tag` or `data-cms-category`, using `<template data-cms-post-item>` as the shape of one item (`data-cms-field` is `title`, `image`, `date`, `reading_time`, `author`, or `excerpt`). `data-cms-search`, `data-cms-more`, and `data-cms-page-size` wire the search box and paging. Remove `data-cms-posts` or the template and the list stays as rendered at publish time. Templates from before 2.0 keep working on `posts.html`; on tag pages they show the list as rendered.
 
@@ -91,7 +111,7 @@ Posts are also in Sneeze’s own site search (`search-index.json`, which the Sea
 
 `feed.xml` and the tag and category feeds are RSS rendered by Sneeze (`renderFeed()`), so other plugins can add entries through `feed.entries` (feed id `cms`, or `cms:posts/tag/{tag}.xml`).
 
-Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving and deleting posts, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
+Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving, trashing, restoring and deleting posts, bulk actions, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
 
 ## Remote sources
 
@@ -118,6 +138,6 @@ When the host has them: `pageField`, `pageSettingsPanel`, `pageMeta`, `setPageMe
 
 ## Tests
 
-`php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, template upgrades, the Latest posts, Tag list and Post archive data, the image details read back from compiled HTML, and activity log changes. It does not boot Sneeze.
+`php tests/run.php` checks the Markdown subset (including images), JSON mapping (including a single object), tag, category, and limit filtering, RSS and sitemap output, the `sitemap.urls` merge, date formats, reading time, tag slugs, older, newer, and related posts, template upgrades, the Latest posts, Tag list and Post archive data, the image details read back from compiled HTML, activity log changes, pinned ordering, series parts, and revision fields. It does not boot Sneeze.
 
-`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, saving a body from the text editor (library images stored by their public path), the deploy file set, the audit log, uninstall, and that no published file points at the studio. On a host with the API 5 additions it also checks page fields and listed pages, the three blocks and their republishing, article and feed tags, focal points and crops in post pages and the json, `renderFeed`, renames, and the activity log details; on an older host it checks the blocks through `compile.blocks`.
+`SNEEZE_DIR=/path/to/sneeze php tests/integration.php` boots the plugin inside a Sneeze checkout (Plugin API 5) with a throwaway SQLite database and site folder. It saves posts through the plugin routes, runs full publishes, and checks the post files, tag pages and feeds, redirects for old posts, scheduling through the scheduler hook, site search and llms.txt entries, the preview route, saving a body from the text editor (library images stored by their public path), revisions, pinned posts and series on the published pages, bulk actions, the trash and its 30-day purge, the deploy file set, the audit log, uninstall, and that no published file points at the studio. On a host with the API 5 additions it also checks page fields and listed pages, the three blocks and their republishing, article and feed tags, focal points and crops in post pages and the json, `renderFeed`, renames, and the activity log details; on an older host it checks the blocks through `compile.blocks`.
