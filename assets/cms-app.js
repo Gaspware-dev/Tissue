@@ -421,6 +421,83 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
+  // ------------------------------------------------- announce, newsletter, social image, comments
+  const outsideNote = (text, isError = false) => {
+    const el = $('#cms-outside-note');
+    el.textContent = text;
+    el.classList.toggle('is-bad', isError);
+  };
+  const announce = async (service) => {
+    const id = Number($('#cms-post-id').value || 0);
+    if (!id) return;
+    const again = !!(current?.announced && current.announced[service]);
+    if (again && !window.confirm(`This post was already announced on ${current.announced[service]}. Post it again?`)) return;
+    try {
+      const data = await call('posts/announce', { method: 'POST', body: JSON.stringify({ id, services: [service], again }) });
+      const result = data.results[service] || {};
+      if (current) current.announced = data.announced || {};
+      outsideNote(result.ok ? `Posted to ${service === 'mastodon' ? 'Mastodon' : 'Bluesky'}.` : (result.error || 'It did not work.'), !result.ok);
+    } catch (error) {
+      outsideNote(error.message || 'It did not work.', true);
+    }
+  };
+  $('#cms-announce-mastodon')?.addEventListener('click', () => announce('mastodon'));
+  $('#cms-announce-bluesky')?.addEventListener('click', () => announce('bluesky'));
+  $('#cms-newsletter-draft')?.addEventListener('click', async () => {
+    const id = Number($('#cms-post-id').value || 0);
+    if (!id) return;
+    try {
+      await call('posts/newsletter', { method: 'POST', body: JSON.stringify({ id }) });
+      outsideNote('A draft email was made at Buttondown. Nothing was sent.');
+    } catch (error) {
+      outsideNote(error.message || 'It did not work.', true);
+    }
+  });
+  $('#cms-make-og')?.addEventListener('click', async () => {
+    const id = Number($('#cms-post-id').value || 0);
+    if (!id) return;
+    try {
+      const data = await call('posts/og-image', { method: 'POST', body: JSON.stringify({ id }) });
+      $('#cms-post-og-image').value = data.path || '';
+      current = data.post || current;
+      outsideNote('A social image with the title was made and set.');
+    } catch (error) {
+      outsideNote(error.message || 'It did not work.', true);
+    }
+  });
+
+  const renderComments = async () => {
+    const list = $('#cms-comments-list');
+    let rows = [];
+    try {
+      rows = (await call('comments?status=pending')).comments || [];
+    } catch (error) {
+      list.textContent = error.message || 'Comments could not be loaded.';
+      return;
+    }
+    $('#cms-comments-count').textContent = rows.length ? String(rows.length) : '';
+    list.innerHTML = rows.length ? rows.map((row) => `<li><strong>${escapeHtml(row.name)}</strong> on “${escapeHtml(row.post)}”<br>${escapeHtml(row.body)}<br>`
+      + `<button type="button" class="btn btn--primary btn--sm" data-comment="${row.id}" data-act="approve">Approve</button> `
+      + `<button type="button" class="btn btn--ghost btn--sm" data-comment="${row.id}" data-act="spam">Spam</button> `
+      + `<button type="button" class="btn btn--ghost btn--sm" data-comment="${row.id}" data-act="delete">Delete</button></li>`).join('') : '<li class="muted">No comments are waiting.</li>';
+  };
+  $('#cms-toggle-comments')?.addEventListener('click', async () => {
+    const panel = $('#cms-comments-panel');
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) await renderComments();
+  });
+  $('#cms-comments-list')?.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-comment]');
+    if (!button) return;
+    try {
+      await call('comments/moderate', { method: 'POST', body: JSON.stringify({ id: Number(button.dataset.comment), action: button.dataset.act }) });
+      await renderComments();
+      note(button.dataset.act === 'approve' ? 'Approved. The post was updated.' : 'Done');
+    } catch (error) {
+      note(error.message || 'That did not work', true);
+    }
+  });
+
   // ------------------------------------------------- language, draft link, import and export
   const fillLanguages = (post) => {
     const langs = me.languages || [];
@@ -718,6 +795,9 @@ function wireWorkspace(sneeze, root, editors) {
       tags: $('#cms-post-tags').value,
       series: $('#cms-post-series').value,
       pinned: $('#cms-post-pinned').checked,
+      audio_url: $('#cms-post-audio').value,
+      audio_duration: $('#cms-post-duration').value,
+      episode: Number($('#cms-post-episode').value || 0),
       coauthors: $('#cms-post-coauthors').value,
       lang: $('#cms-post-lang').value,
       translation_of: Number($('#cms-post-translation').value || 0),
@@ -751,6 +831,9 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-post-tags').value = (post.tags || []).join(', ');
     $('#cms-post-series').value = post.series || '';
     $('#cms-post-pinned').checked = !!post.pinned;
+    $('#cms-post-audio').value = post.audio_url || '';
+    $('#cms-post-duration').value = post.audio_duration || '';
+    $('#cms-post-episode').value = post.episode || '';
     $('#cms-post-coauthors').value = (post.coauthors || []).join(', ');
     $('#cms-post-priority').value = post.priority || '';
     $('#cms-post-password').value = post.password || '';
@@ -2272,7 +2355,18 @@ function wireDashboard(sneeze, root) {
       window.dispatchEvent(new CustomEvent('cms:open-post', { detail: 0 }));
     }
   });
-  call('posts').then((data) => render((data && data.posts) || [])).catch(() => {
+  call('posts').then(async (data) => {
+    render((data && data.posts) || []);
+    try {
+      const stats = await call('stats');
+      const pages = (stats && stats.pages || []).filter((p) => p.pageviews > 0).slice(0, 5);
+      if (stats && stats.configured && pages.length) {
+        root.insertAdjacentHTML('beforeend', `<div class="cms-dash__col"><h3>Most read, 30 days</h3><ul>${pages.map((p) => `<li><button type="button" class="cms-dash__post" data-id="${Number(p.id)}"><strong>${escapeHtml(p.title)}</strong><span class="muted">${p.pageviews} views · ${p.visitors} visitors</span></button></li>`).join('')}</ul></div>`);
+      }
+    } catch {
+      // No stats: the panel is complete without them.
+    }
+  }).catch(() => {
     root.innerHTML = '<p class="muted">Posts could not be loaded.</p>';
   });
 }

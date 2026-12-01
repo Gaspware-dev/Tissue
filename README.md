@@ -139,6 +139,19 @@ Post pages get `{{post.date}}`, `{{post.datetime}}`, `{{post.reading_time}}`, `{
 - **Import.** WordPress export (`.xml`), Markdown files with front matter (`title`, `date`, `slug`, `tags`, `categories`, `draft`, `excerpt`, `author`, `image`, `redirect_from`) and the JSON export. Published posts go live and the old WordPress or `redirect_from` addresses redirect to them.
 - **Export.** JSON, or a zip of Markdown files with front matter.
 
+### Outside world
+
+Everything here is optional and off by default. Accounts and keys are set under Plugins, CMS settings (secrets are stored encrypted); the layout switches are in Post design. Calls out go through Sneeze's `http()` and only to webmention.io, Buttondown, and the Mastodon, Bluesky and Plausible servers you type in.
+
+- **Share links.** Plain links for Mastodon, Bluesky, LinkedIn and email at the end of a post. No script.
+- **Social image.** *Make a social image* draws a 1200×630 card with the post title (bundled DejaVu Sans Bold, see `assets/fonts/`), stores it in the media library and sets it as the post's social image.
+- **Announce.** *Post to Mastodon* and *Post to Bluesky* in the editor post a title, link and up to four tags once you press the button; pressing again asks first. Nothing is posted automatically.
+- **Newsletter.** A Buttondown sign-up form (posts straight to Buttondown, so it works without Sneeze) and *Email draft at Buttondown*, which makes a draft only; you send it there.
+- **Comments.** Visitors post through a Sneeze form; comments wait in *Comments* (admins) and are written into the page when approved, so they stay on the site if Sneeze is removed. The form itself needs Sneeze running to take new comments, so published pages that have it reference the studio's form address.
+- **Webmentions.** Receives through webmention.io (token in settings), refreshed hourly by the scheduler or with a button, and shown under the post. Sending webmentions to other sites is not possible: Sneeze's `http()` only reaches fixed hosts.
+- **Podcast.** Posts with an audio file, length and episode number become items in `podcast.xml` with the iTunes tags (Post design: *Podcast feed*). Removing the option removes the file.
+- **Analytics.** Adds the Plausible script to every page, and the Sneeze dashboard shows your most read posts for 30 days (needs a Plausible stats API key).
+
 ### Publishing
 
 Each post is a Sneeze page, so Sneeze writes `posts/{file}.html` when it publishes the page. Publish posts republishes every live post page, takes drafts and scheduled posts off the site, then writes `posts/index.json`, `posts.html`, the `posts/index.html` redirect, `feed.xml`, and the tag and category pages and feeds, and rewrites `sitemap.xml`. Publishing the whole site or a single post page does the same.

@@ -424,3 +424,5 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-md-tools #cms-snippet-name{width:9rem}
 .cms-io{margin:.5rem 0}.cms-io__row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0}
 #cms-share-url{width:100%}
+.cms-comments-list{list-style:none;padding:0}.cms-comments-list li{padding:.5rem 0;border-top:1px solid rgba(127,127,127,.25)}
+#cms-outside-note.is-bad{color:#b91c1c}

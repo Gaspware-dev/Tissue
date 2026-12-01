@@ -282,6 +282,60 @@ foreach ($allPosts() as $extra) {
 $api->setOption('design', null);
 $call('POST', 'posts/publish');
 
+// Outside world: share links, comments, webmentions, podcast, Plausible, social image, announcements
+$api->setOption('design', ['post_share' => true, 'share_services' => 'mastodon,bluesky,email', 'post_comments' => true, 'post_mentions' => true, 'podcast_enabled' => true, 'podcast_title' => 'The Show', 'podcast_author' => 'Ada', 'plausible' => true, 'post_newsletter' => true]);
+$api->setOption('buttondown_username', 'news-letter');
+$api->setOption('plausible_site', 'example.org');
+$ep = $call('POST', 'posts', ['title' => 'Episode one', 'status' => 'published', 'published_at' => '2024-08-01 09:00:00', 'audio_url' => 'uploads/ep1.mp3', 'audio_duration' => '42', 'episode' => 1, 'tags' => 'audio', 'body_html' => '<p>Listen up.</p>']);
+$epId = (int) $ep['post']['id'];
+$call('POST', 'posts/publish');
+$epFile = (string) $postBy('id', $epId)['file'];
+$epHtml = (string) @file_get_contents("$site/posts/$epFile.html");
+ok(str_contains($epHtml, 'bsky.app/intent/compose') && str_contains($epHtml, 'mastodon.social/share') && str_contains($epHtml, 'cms-share'), 'share links are on the page');
+ok(str_contains($epHtml, 'embed-subscribe/news-letter') && str_contains($epHtml, 'data-domain="example.org"') && str_contains($epHtml, 'plausible.io/js/script.js'), 'newsletter form and Plausible script are on the page');
+ok(str_contains($epHtml, 'class="cms-comment-form"') && str_contains($epHtml, 'name="post" value="' . $epId . '"'), 'comment form is on the page');
+$podcast = (string) @file_get_contents("$site/podcast.xml");
+ok(str_contains($podcast, '<itunes:author>Ada</itunes:author>') && str_contains($podcast, 'ep1.mp3') && str_contains($podcast, '<itunes:duration>00:42:00</itunes:duration>') && str_contains($podcast, '<itunes:episode>1</itunes:episode>') && str_contains($podcast, 'audio/mpeg'), 'podcast feed lists the episode with iTunes tags');
+
+// A visitor comment arrives as a form submission, waits for approval, then shows on the page.
+PluginHooks::action('forms.submitted', ['submission_id' => 0, 'form_id' => 'cms-comment', 'fields' => ['post' => (string) $epId, 'name' => 'Visitor', 'comment' => 'Nice <b>one</b>'], 'page_url' => '', 'ip_hash' => 'x', 'created_at' => gmdate('Y-m-d H:i:s')]);
+PluginHooks::action('forms.submitted', ['submission_id' => 0, 'form_id' => 'contact', 'fields' => ['post' => (string) $epId, 'comment' => 'Not a comment'], 'page_url' => '', 'ip_hash' => 'x', 'created_at' => gmdate('Y-m-d H:i:s')]);
+$pending = $call('GET', 'comments', [], ['status' => 'pending'])['comments'];
+ok(count($pending) === 1 && $pending[0]['name'] === 'Visitor' && $pending[0]['post'] === 'Episode one', 'a comment is filed as pending (other forms are left alone)');
+ok(!str_contains((string) @file_get_contents("$site/posts/$epFile.html"), 'Nice'), 'a pending comment is not on the page');
+$call('POST', 'comments/moderate', ['id' => $pending[0]['id'], 'action' => 'approve']);
+$epHtml = (string) @file_get_contents("$site/posts/$epFile.html");
+ok(str_contains($epHtml, 'Nice &lt;b&gt;one&lt;/b&gt;') && str_contains($epHtml, 'Comments (1)'), 'an approved comment is written into the page, escaped');
+ok(str_contains($epHtml, 'podcast.xml'), 'pages link to the podcast feed once it exists');
+$call('POST', 'comments/moderate', ['id' => $pending[0]['id'], 'action' => 'spam']);
+ok(!str_contains((string) @file_get_contents("$site/posts/$epFile.html"), 'Nice'), 'a comment marked as spam leaves the page');
+
+// Webmentions: shown from the table; refreshing needs a token.
+$api->table('mentions')->insert(['wm_id' => 1, 'target' => 'https://example.test/posts/' . $epFile . '.html', 'source' => 'https://friend.example/note', 'author' => 'A Friend', 'kind' => 'like-of', 'body' => '', 'published' => '2024-08-02']);
+$call('POST', 'posts/publish');
+ok(str_contains((string) @file_get_contents("$site/posts/$epFile.html"), 'A Friend</a> liked this'), 'webmentions for the post are listed');
+ok(isset($call('POST', 'mentions/refresh')['error']), 'refreshing mentions without a token says what is missing');
+ok(isset($call('POST', 'posts/announce', ['id' => $epId, 'services' => ['mastodon']])['results']['mastodon']['error']), 'announcing without settings says what is missing');
+ok(isset($call('POST', 'posts/newsletter', ['id' => $epId])['error']), 'a newsletter draft without a key says what is missing');
+ok($call('GET', 'stats')['configured'] === false, 'stats say they are not set up');
+
+// Social image
+if (function_exists('imagettftext') && class_exists('ImageComposer')) {
+    $card = $call('POST', 'posts/og-image', ['id' => $epId]);
+    ok(!isset($card['error']) && str_starts_with((string) ($card['path'] ?? ''), 'uploads/') && $card['post']['og_image'] === $card['path'], 'a social image is drawn and set: ' . json_encode($card['error'] ?? $card['path'] ?? null));
+}
+
+// Turning the podcast off removes the feed; everything above leaves no studio reference except the comment form.
+$api->setOption('design', ['post_comments' => false]);
+$call('POST', 'posts/publish');
+ok(!is_file("$site/podcast.xml"), 'the podcast feed goes away when it is turned off');
+$noForm = (string) @file_get_contents("$site/posts/$epFile.html");
+ok(!preg_match('#sneeze/|plugin-assets|api/plugin|api/forms#', $noForm), 'with comments off the post references nothing in the studio');
+$call('DELETE', 'posts', [], ['id' => (string) $epId]);
+$call('DELETE', 'posts/trash', [], ['id' => (string) $epId]);
+$api->setOption('design', null);
+$call('POST', 'posts/publish');
+
 // Archive a non-home page: host rewrites sitemap with scope unpublish; posts must stay, archived page gone
 $other = null;
 foreach (PageRepository::all() as $p) { if (($p['slug'] ?? '') !== 'index') { $other = $p; break; } }

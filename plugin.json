@@ -6,5 +6,78 @@
   "description": "Blog posts as Sneeze pages, with posts.html, tag and category pages, feeds, blocks that list posts, and a remote JSON cache",
   "entry": "Plugin.php",
   "class": "CmsPlugin",
-  "capabilities": ["routes", "studio", "compile", "site.read", "site.write"]
+  "capabilities": [
+    "routes",
+    "studio",
+    "compile",
+    "site.read",
+    "site.write",
+    "http"
+  ],
+  "http_hosts": [
+    "webmention.io",
+    "api.buttondown.email"
+  ],
+  "http_hosts_from_settings": [
+    "mastodon_instance",
+    "bluesky_pds",
+    "plausible_host"
+  ],
+  "settings": [
+    {
+      "key": "mastodon_instance",
+      "label": "Mastodon server (for announcing posts), such as mastodon.social",
+      "type": "text"
+    },
+    {
+      "key": "mastodon_token",
+      "label": "Mastodon access token (needs the write:statuses scope)",
+      "type": "secret"
+    },
+    {
+      "key": "bluesky_pds",
+      "label": "Bluesky server, usually bsky.social",
+      "type": "text"
+    },
+    {
+      "key": "bluesky_handle",
+      "label": "Bluesky handle",
+      "type": "text"
+    },
+    {
+      "key": "bluesky_password",
+      "label": "Bluesky app password",
+      "type": "secret"
+    },
+    {
+      "key": "buttondown_username",
+      "label": "Buttondown newsletter name (for the sign-up form)",
+      "type": "text"
+    },
+    {
+      "key": "buttondown_key",
+      "label": "Buttondown API key (for email drafts)",
+      "type": "secret"
+    },
+    {
+      "key": "webmention_token",
+      "label": "webmention.io API token",
+      "type": "secret"
+    },
+    {
+      "key": "plausible_host",
+      "label": "Plausible server, plausible.io unless self-hosted",
+      "type": "text"
+    },
+    {
+      "key": "plausible_site",
+      "label": "Plausible site name, if not this site's host name",
+      "type": "text"
+    },
+    {
+      "key": "plausible_key",
+      "label": "Plausible stats API key (for the numbers in the studio)",
+      "type": "secret"
+    }
+  ]
 }
