@@ -188,6 +188,100 @@ foreach ([$dupId, $richId] as $gone) {
 }
 $call('POST', 'posts/publish');
 
+// Site and people: co-authors, author pages, priority, password, draft links, languages, import, export
+$api->setOption('design', ['author_pages' => true]);
+$team = $call('POST', 'posts', ['title' => 'Team post', 'status' => 'published', 'author_name' => 'Ada Lovelace', 'coauthors' => 'Grace Hopper, Ada Lovelace', 'priority' => '0.9', 'published_at' => '2024-06-01 09:00:00', 'body_html' => '<p>By two people.</p>']);
+$teamId = (int) $team['post']['id'];
+$secret = $call('POST', 'posts', ['title' => 'Locked post', 'status' => 'published', 'password' => 'open-sesame', 'published_at' => '2024-06-02 09:00:00', 'body_html' => '<p>The hidden sentence.</p>']);
+$secretId = (int) $secret['post']['id'];
+$call('POST', 'posts/publish');
+$teamFile = (string) $postBy('id', $teamId)['file'];
+$teamHtml = (string) @file_get_contents("$site/posts/$teamFile.html");
+ok(str_contains($teamHtml, 'Ada Lovelace, Grace Hopper') && is_file("$site/posts/author/ada-lovelace.html") && is_file("$site/posts/author/grace-hopper.xml"), 'co-authors are listed and get author pages and feeds');
+ok(str_contains((string) file_get_contents("$site/posts/author/grace-hopper.html"), 'Team post') && str_contains((string) file_get_contents("$site/posts/author/grace-hopper.html"), 'Posts by Grace Hopper'), 'author page lists the post under the author heading');
+$sitemap = (string) file_get_contents("$site/sitemap.xml");
+ok(preg_match('#' . preg_quote($teamFile, '#') . '\.html</loc>.*?<priority>0\.9</priority>#s', $sitemap) === 1, 'sitemap carries the post priority');
+$lockedFile = (string) $postBy('id', $secretId)['file'];
+$lockedHtml = (string) @file_get_contents("$site/posts/$lockedFile.html");
+ok(str_contains($lockedHtml, 'data-cms-locked') && !str_contains($lockedHtml, 'hidden sentence') && str_contains($lockedHtml, 'noindex'), 'a password post is published encrypted and noindex');
+$parts = explode('.', (string) preg_replace('/^.*data-cms-locked="([^"]+)".*$/s', '$1', $lockedHtml));
+$raw = base64_decode($parts[2] ?? '');
+$plain = openssl_decrypt(substr($raw, 0, -16), 'aes-256-gcm', hash_pbkdf2('sha256', 'open-sesame', base64_decode($parts[0]), 200000, 32, true), OPENSSL_RAW_DATA, base64_decode($parts[1]), substr($raw, -16));
+ok($plain !== false && str_contains($plain, 'hidden sentence'), 'the password opens it');
+$everything = (string) @file_get_contents("$site/search-index.json") . (string) @file_get_contents("$site/llms.txt") . (string) @file_get_contents("$site/posts/index.json") . $sitemap;
+ok(!str_contains($everything, 'hidden sentence') && !str_contains($sitemap, $lockedFile), 'a password post stays out of search, llms.txt, the json and the sitemap');
+
+// A draft can be shared by a link nobody can guess.
+$draft = $call('POST', 'posts', ['title' => 'Shared draft', 'status' => 'draft', 'body_html' => '<p>Not yet.</p>']);
+$draftId = (int) $draft['post']['id'];
+$shared = $call('POST', 'posts/share', ['id' => $draftId, 'on' => true]);
+$previewFile = (string) $postBy('id', $draftId)['page_slug'];
+ok(is_file("$site/$previewFile.html") && str_contains((string) file_get_contents("$site/$previewFile.html"), 'Not yet.') && str_contains((string) file_get_contents("$site/$previewFile.html"), 'noindex') && str_contains((string) ($shared['share_url'] ?? ''), 'preview-'), 'a shared draft is published at a private address');
+$call('POST', 'posts/publish');
+ok(is_file("$site/$previewFile.html") && !str_contains((string) file_get_contents("$site/posts.html"), 'Shared draft') && !str_contains((string) file_get_contents("$site/sitemap.xml"), 'preview-'), 'the link stays after publishing, and the draft stays off the list and the sitemap');
+$call('POST', 'posts/share', ['id' => $draftId, 'on' => false]);
+ok(!is_file("$site/$previewFile.html") && $postBy('id', $draftId)['share_token'] === '', 'turning the link off removes the page');
+
+// Import: Markdown with front matter and redirects, WordPress export, JSON round trip
+$imp = $call('POST', 'posts/import', ['format' => 'markdown', 'documents' => [
+    ['name' => '2022-05-04-from-markdown.md', 'text' => "---\ntitle: From Markdown\ndate: 2022-05-04\ntags: [one, two]\nredirect_from:\n  - /old/markdown-post/\n---\nHello **world**.\n"],
+    ['name' => 'draft-note.md', 'text' => "---\ndraft: true\n---\nJust a note.\n"],
+]]);
+ok($imp['created'] === 2, 'markdown import creates both posts: ' . json_encode($imp));
+$mdPost = $postBy('title', 'From Markdown');
+ok($mdPost !== null && $mdPost['status'] === 'published' && str_starts_with((string) $mdPost['published_at'], '2022-05-04') && $mdPost['tags'] === ['one', 'two'] && str_contains($mdPost['body_html'], '<strong>world</strong>') && !empty($mdPost['file']), 'imported post keeps its date, tags and text and goes live');
+ok($postBy('title', 'Draft note')['status'] === 'draft', 'a draft: true file stays a draft and takes its title from the file name');
+ok(is_file("$site/old/markdown-post.html") || is_file("$site/old/markdown-post/index.html"), 'the old address redirects to the new post');
+$wxr = '<?xml version="1.0"?><rss xmlns:wp="http://wordpress.org/export/1.2/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:excerpt="http://wordpress.org/export/1.2/excerpt/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><wp:base_site_url>https://old.example</wp:base_site_url>'
+    . '<item><title>WP Post</title><link>https://old.example/2021/03/wp-post/</link><dc:creator>wpuser</dc:creator><content:encoded><![CDATA[First paragraph.' . "\n\n" . 'Second one.]]></content:encoded><excerpt:encoded><![CDATA[Short]]></excerpt:encoded><wp:post_date>2021-03-02 10:00:00</wp:post_date><wp:post_name>wp-post</wp:post_name><wp:status>publish</wp:status><wp:post_type>post</wp:post_type><category domain="post_tag"><![CDATA[wp]]></category><category domain="category"><![CDATA[News]]></category></item>'
+    . '<item><title>A page</title><wp:post_type>page</wp:post_type><wp:status>publish</wp:status></item></channel></rss>';
+$wp = $call('POST', 'posts/import', ['format' => 'wxr', 'content' => $wxr]);
+$wpPost = $postBy('title', 'WP Post');
+ok($wp['created'] === 1 && $wpPost !== null && $wpPost['categories'] === ['News'] && str_contains($wpPost['body_html'], '<p>Second one.</p>') && $wpPost['author_name'] === 'wpuser', 'WordPress export imports posts, not pages');
+ok(is_file("$site/2021/03/wp-post.html") || is_file("$site/2021/03/wp-post/index.html"), 'the WordPress address redirects');
+$export = $call('GET', 'posts/export', [], ['format' => 'json']);
+$exported = json_decode((string) $export['text'], true);
+ok(count($exported['posts']) >= 5 && in_array('WP Post', array_column($exported['posts'], 'title'), true), 'JSON export lists the posts');
+$zipExport = $call('GET', 'posts/export', [], ['format' => 'markdown']);
+$zipFile = tempnam(sys_get_temp_dir(), 'z');
+file_put_contents($zipFile, base64_decode((string) $zipExport['base64']));
+$zip = new ZipArchive();
+$zip->open($zipFile);
+$mdName = null;
+for ($i = 0; $i < $zip->numFiles; $i++) { if (str_contains((string) $zip->getNameIndex($i), 'wp-post')) { $mdName = $zip->getNameIndex($i); } }
+$mdText = $mdName !== null ? (string) $zip->getFromName($mdName) : '';
+ok(str_starts_with($mdText, "---\n") && str_contains($mdText, 'title: "WP Post"') && str_contains($mdText, 'Second one.'), 'Markdown export has front matter and Markdown text');
+$zip->close();
+unlink($zipFile);
+$roundTrip = $call('POST', 'posts/import', ['format' => 'json', 'content' => (string) $export['text']]);
+ok($roundTrip['created'] >= 5, 'the JSON export imports again (as new posts)');
+
+// Languages: a post in another language links to its translation
+$call('POST', 'posts/publish');
+Languages::save(['default' => 'en', 'items' => [['code' => 'en', 'label' => 'English'], ['code' => 'nb', 'label' => 'Norsk']]]);
+$en = $call('POST', 'posts', ['title' => 'Hello there', 'status' => 'published', 'lang' => 'en', 'body_html' => '<p>English.</p>', 'published_at' => '2024-07-01 09:00:00']);
+$nb = $call('POST', 'posts', ['title' => 'Hei der', 'status' => 'published', 'lang' => 'nb', 'translation_of' => (int) $en['post']['id'], 'body_html' => '<p>Norsk.</p>', 'published_at' => '2024-07-01 10:00:00']);
+CmsStore::forgetPages();
+$enPost = $postBy('id', (int) $en['post']['id']);
+$nbPost = $postBy('id', (int) $nb['post']['id']);
+ok($nbPost['lang'] === 'nb' && $nbPost['translation_group'] > 0 && $nbPost['translation_group'] === $enPost['translation_group'], 'posts keep their language and translation group');
+$same = $call('POST', 'posts', ['title' => 'Another English', 'status' => 'draft', 'lang' => 'en', 'translation_of' => (int) $en['post']['id']]);
+ok(!isset($same['error']) && $postBy('id', (int) $same['post']['id'])['translation_group'] === 0, 'a second version in one language is refused without stopping the request');
+foreach ([(int) $en['post']['id'], (int) $nb['post']['id'], (int) $same['post']['id']] as $gone) {
+    $call('DELETE', 'posts', [], ['id' => (string) $gone]);
+    $call('DELETE', 'posts/trash', [], ['id' => (string) $gone]);
+}
+Languages::save(['default' => '', 'items' => []]);
+// Put the library back to what the later checks expect.
+foreach ($allPosts() as $extra) {
+    if (in_array($extra['title'], ['Team post', 'Locked post', 'Shared draft', 'From Markdown', 'Draft note', 'WP Post'], true) || (int) $extra['id'] > $teamId + 4) {
+        $call('DELETE', 'posts', [], ['id' => (string) $extra['id']]);
+        $call('DELETE', 'posts/trash', [], ['id' => (string) $extra['id']]);
+    }
+}
+$api->setOption('design', null);
+$call('POST', 'posts/publish');
+
 // Archive a non-home page: host rewrites sitemap with scope unpublish; posts must stay, archived page gone
 $other = null;
 foreach (PageRepository::all() as $p) { if (($p['slug'] ?? '') !== 'index') { $other = $p; break; } }

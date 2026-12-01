@@ -275,6 +275,41 @@ final class CmsContent
             . 'addEventListener("scroll",f,{passive:true});addEventListener("resize",f);f()})();</script>';
     }
 
+    /**
+     * The body behind a password: AES-256-GCM with a PBKDF2 key, opened in the visitor's browser
+     * (Web Crypto) by a few lines of inline script. The page holds only the encrypted text, so it
+     * needs nothing from the studio. Modest protection: anyone with the password, or the time to
+     * guess it, can read the text, and it works on https and localhost only.
+     */
+    public static function protect(string $html, string $password, string $label = 'This post is protected. Enter the password to read it.'): string
+    {
+        $iterations = 200000;
+        $salt = random_bytes(16);
+        $iv = random_bytes(12);
+        $key = hash_pbkdf2('sha256', $password, $salt, $iterations, 32, true);
+        $tag = '';
+        $cipher = openssl_encrypt($html, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
+        if ($cipher === false) {
+            return '<p>' . htmlspecialchars($label, ENT_QUOTES) . '</p>';
+        }
+        $data = base64_encode($salt) . '.' . base64_encode($iv) . '.' . base64_encode($cipher . $tag);
+        return '<div class="cms-locked" data-cms-locked="' . $data . '" data-iterations="' . $iterations . '">'
+            . '<form class="cms-locked-form"><p>' . htmlspecialchars($label, ENT_QUOTES) . '</p>'
+            . '<input type="password" name="password" autocomplete="off" aria-label="Password" required> '
+            . '<button type="submit">Read</button><p class="cms-locked-error" role="alert" hidden>That password did not work.</p></form></div>'
+            . '<script>(function(){var box=document.currentScript.previousElementSibling;if(!box)return;'
+            . 'var form=box.querySelector("form"),err=box.querySelector(".cms-locked-error");'
+            . 'var b=function(s){return Uint8Array.from(atob(s),function(c){return c.charCodeAt(0)})};'
+            . 'form.addEventListener("submit",function(e){e.preventDefault();err.hidden=true;'
+            . 'if(!window.crypto||!crypto.subtle){err.textContent="This needs a secure (https) connection.";err.hidden=false;return}'
+            . 'var p=box.dataset.cmsLocked.split("."),enc=new TextEncoder();'
+            . 'crypto.subtle.importKey("raw",enc.encode(form.password.value),"PBKDF2",false,["deriveKey"]).then(function(k){'
+            . 'return crypto.subtle.deriveKey({name:"PBKDF2",salt:b(p[0]),iterations:+box.dataset.iterations,hash:"SHA-256"},k,{name:"AES-GCM",length:256},false,["decrypt"])})'
+            . '.then(function(k){return crypto.subtle.decrypt({name:"AES-GCM",iv:b(p[1])},k,b(p[2]))})'
+            . '.then(function(t){var d=document.createElement("div");d.innerHTML=new TextDecoder().decode(t);box.replaceWith(d)})'
+            . '.catch(function(){err.textContent="That password did not work.";err.hidden=false})})})();</script>';
+    }
+
     /** Styles for everything render() writes, added to the Post template's CSS. */
     public static function css(): string
     {
@@ -295,9 +330,86 @@ h2:hover>.cms-anchor,h3:hover>.cms-anchor,h4:hover>.cms-anchor,.cms-anchor:focus
 .cms-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.5rem;margin:1.5rem 0}
 .cms-gallery img{width:100%;height:100%;object-fit:cover}
 .cms-footnotes{margin-top:2rem;padding-top:1rem;border-top:1px solid rgba(127,127,127,.3);font-size:.9em}
+.cms-locked-form{margin:2rem 0;padding:1rem 1.25rem;border:1px solid rgba(127,127,127,.3);border-radius:.5rem}
+.cms-locked-error{color:#b91c1c;margin:.5rem 0 0}
 .cms-progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:50}
 .cms-progress-bar{height:100%;width:0;background:currentColor;opacity:.7}
 CSS;
+    }
+
+    /** A body as Markdown, for export. Handles what the post editor produces. */
+    public static function toMarkdown(string $html): string
+    {
+        $dom = trim($html) === '' ? null : self::load($html);
+        $root = $dom?->getElementById('cms-root');
+        if ($root === null) {
+            return '';
+        }
+        $out = self::mdChildren($root, 0);
+        return trim((string) preg_replace("/\n{3,}/", "\n\n", $out)) . "\n";
+    }
+
+    private static function mdChildren(DOMNode $node, int $depth, string $listKind = ''): string
+    {
+        $out = '';
+        $n = 0;
+        foreach ($node->childNodes as $child) {
+            if ($child instanceof DOMText) {
+                $out .= preg_replace('/\s+/u', ' ', $child->nodeValue ?? '');
+                continue;
+            }
+            if (!($child instanceof DOMElement)) {
+                continue;
+            }
+            $inner = static fn(): string => self::mdChildren($child, $depth);
+            switch (strtolower($child->nodeName)) {
+                case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
+                    $out .= "\n\n" . str_repeat('#', (int) substr($child->nodeName, 1)) . ' ' . trim($inner()) . "\n\n";
+                    break;
+                case 'p':
+                    $out .= "\n\n" . trim($inner()) . "\n\n";
+                    break;
+                case 'br':
+                    $out .= "  \n";
+                    break;
+                case 'hr':
+                    $out .= "\n\n---\n\n";
+                    break;
+                case 'strong': case 'b':
+                    $out .= '**' . trim($inner()) . '**';
+                    break;
+                case 'em': case 'i':
+                    $out .= '*' . trim($inner()) . '*';
+                    break;
+                case 'code':
+                    $out .= '`' . $child->textContent . '`';
+                    break;
+                case 'pre':
+                    $out .= "\n\n```\n" . rtrim($child->textContent) . "\n```\n\n";
+                    break;
+                case 'a':
+                    $out .= '[' . trim($inner()) . '](' . $child->getAttribute('href') . ')';
+                    break;
+                case 'img':
+                    $out .= '![' . $child->getAttribute('alt') . '](' . $child->getAttribute('src') . ')';
+                    break;
+                case 'blockquote':
+                    $quoted = preg_replace('/^/m', '> ', trim(self::mdChildren($child, $depth)));
+                    $out .= "\n\n" . $quoted . "\n\n";
+                    break;
+                case 'ul': case 'ol':
+                    $out .= "\n" . self::mdChildren($child, $depth + 1, strtolower($child->nodeName)) . "\n";
+                    break;
+                case 'li':
+                    $n++;
+                    $mark = $listKind === 'ol' ? $n . '.' : '-';
+                    $out .= "\n" . str_repeat('  ', max(0, $depth - 1)) . $mark . ' ' . trim(self::mdChildren($child, $depth));
+                    break;
+                default:
+                    $out .= self::mdChildren($child, $depth);
+            }
+        }
+        return $out;
     }
 
     /**

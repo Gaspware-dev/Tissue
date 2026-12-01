@@ -129,6 +129,16 @@ Post pages get `{{post.date}}`, `{{post.datetime}}`, `{{post.reading_time}}`, `{
 - **Calendar.** Posts by day; drag a draft or scheduled post to another day to reschedule it. Live posts keep their date.
 - **Writing helpers.** *Check the post* shows word count, reading time, a readability score, an eight-point SEO checklist and images without alt text. *Also check links* asks each external address (public hosts only, short timeout).
 
+### Site and people
+
+- **Co-authors and author pages.** *Co-authors* in the post sidebar. `{{post.author}}` lists everyone; `{{#each post.author_links}}` (`name`, `href`) and `{{post.authors}}` are there too. Turn on *A page and feed for each author* in Post design for `posts/author/{name}.html` and `.xml` (heading option *Posts by {name}*).
+- **Languages.** When Sneeze has more than one language, each post gets a *Language* and *Translation of*. Sneeze writes the `hreflang` links and sitemap alternates; templates get `{{post.lang}}` and `{{#each post.translations}}` (`lang`, `title`, `href`).
+- **Sitemap priority and canonical URL.** A priority from 0 to 1 per post is written to `sitemap.xml`; the canonical address was already a post field.
+- **Password posts.** The text is encrypted in the page (AES-256-GCM, PBKDF2 key) and opens with the password in the visitor’s browser, which needs https. The post is `noindex`, left out of the sitemap, search, `llms.txt`, the JSON and the feed text. This is modest protection: anyone with the password, or enough time to guess it, can read it, and a block placed by hand in Pro mode shows the text as usual.
+- **Draft links.** *Share a link* publishes a draft at `posts/preview-{token}.html` (noindex, off the lists and the sitemap) until you turn it off or the post goes live.
+- **Import.** WordPress export (`.xml`), Markdown files with front matter (`title`, `date`, `slug`, `tags`, `categories`, `draft`, `excerpt`, `author`, `image`, `redirect_from`) and the JSON export. Published posts go live and the old WordPress or `redirect_from` addresses redirect to them.
+- **Export.** JSON, or a zip of Markdown files with front matter.
+
 ### Publishing
 
 Each post is a Sneeze page, so Sneeze writes `posts/{file}.html` when it publishes the page. Publish posts republishes every live post page, takes drafts and scheduled posts off the site, then writes `posts/index.json`, `posts.html`, the `posts/index.html` redirect, `feed.xml`, and the tag and category pages and feeds, and rewrites `sitemap.xml`. Publishing the whole site or a single post page does the same.
