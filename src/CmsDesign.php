@@ -13,7 +13,7 @@ class CmsDesign
     /**
      * Options in the order the Design tab shows them. kind "both" shows on both pages.
      *
-     * @return list<array{key: string, kind: string, label: string, type: string, default: mixed, choices?: list<array{value: string, label: string}>, help?: string, min?: int, max?: int}>
+     * @return list<array{key: string, kind: string, in_body?: bool, label: string, type: string, default: mixed, choices?: list<array{value: string, label: string}>, help?: string, min?: int, max?: int}>
      */
     public static function schema(): array
     {
@@ -37,6 +37,14 @@ class CmsDesign
             ['key' => 'series_label', 'kind' => 'post', 'label' => 'Series text', 'type' => 'text', 'default' => 'Part {n} of {total} in “{series}”', 'help' => '{n} is this part, {total} the number of parts, {series} the series name.'],
             ['key' => 'series_previous_label', 'kind' => 'post', 'label' => 'Previous part label', 'type' => 'text', 'default' => '← Previous part'],
             ['key' => 'series_next_label', 'kind' => 'post', 'label' => 'Next part label', 'type' => 'text', 'default' => 'Next part →'],
+            ['key' => 'post_anchors', 'kind' => 'post', 'in_body' => true, 'label' => 'Link icons on headings', 'type' => 'checkbox', 'default' => true, 'help' => 'Every heading gets an address, so a section can be linked to.'],
+            ['key' => 'post_toc', 'kind' => 'post', 'in_body' => true, 'label' => 'Table of contents', 'type' => 'select', 'default' => 'off', 'choices' => [
+                ['value' => 'off', 'label' => 'Off'],
+                ['value' => 'auto', 'label' => 'On posts with enough headings'],
+            ]],
+            ['key' => 'toc_label', 'kind' => 'post', 'in_body' => true, 'label' => 'Table of contents heading', 'type' => 'text', 'default' => 'Contents'],
+            ['key' => 'toc_min', 'kind' => 'post', 'in_body' => true, 'label' => 'Headings needed for a table of contents', 'type' => 'number', 'default' => 3, 'min' => 1, 'max' => 20],
+            ['key' => 'post_progress', 'kind' => 'post', 'in_body' => true, 'label' => 'Reading progress bar', 'type' => 'checkbox', 'default' => false, 'help' => 'A thin bar at the top of the page that fills as the visitor scrolls.'],
 
             ['key' => 'list_heading', 'kind' => 'posts', 'label' => 'Heading', 'type' => 'text', 'default' => 'Posts'],
             ['key' => 'list_intro', 'kind' => 'posts', 'label' => 'Intro text', 'type' => 'textarea', 'default' => '', 'help' => 'Shown under the heading. Leave empty to hide it.'],

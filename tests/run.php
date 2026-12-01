@@ -10,6 +10,7 @@ require_once __DIR__ . '/../src/CmsDesign.php';
 require_once __DIR__ . '/../src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/../src/CmsScan.php';
 require_once __DIR__ . '/../src/CmsBlocks.php';
+require_once __DIR__ . '/../src/CmsContent.php';
 
 $failures = 0;
 
@@ -308,6 +309,10 @@ checkSame(CmsPublish::templatePost([
     'datetime' => '',
     'reading_time' => '1 min read',
     'href' => '/x',
+    'type' => 'article',
+    'is_link' => false,
+    'is_note' => false,
+    'link' => '',
 ], 'template post defaults');
 checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'title' => 'A & B',
@@ -322,6 +327,8 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'categories' => ['News'],
     'tags' => ['launch'],
     'pinned' => false,
+    'type' => 'article',
+    'link' => '',
 ], 'index item fields');
 
 $json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
@@ -443,6 +450,9 @@ foreach (CmsDesign::schema() as $option) {
         continue;
     }
     $tpl = $option['kind'] === 'post' ? CmsDesign::postHtml() : CmsDesign::indexHtml();
+    if (!empty($option['in_body'])) {
+        continue; // Applied to the post body by CmsContent, not by the template.
+    }
     check(str_contains($tpl, 'cms.' . $option['key']), "default {$option['kind']} template reads {$option['key']}");
 }
 checkSame(CmsDesign::clean(['list_page_size' => '25'])['list_page_size'], 25, 'page size is a number');
@@ -599,6 +609,23 @@ checkSame(CmsBlocks::data(CmsBlocks::LATEST, ['limit' => 2], [['title' => 'new']
 $rev = CmsStore::revisionFields(['id' => 3, 'file' => 'x', 'title' => 'T', 'tags' => 'a, b', 'pinned' => 1, 'body_markdown' => '**hi**', 'body_html' => '']);
 check($rev['title'] === 'T' && $rev['tags'] === ['a', 'b'] && $rev['pinned'] === true && !isset($rev['file']) && str_contains($rev['body_html'], '<strong>hi</strong>'), 'revision fields');
 check(CmsPublish::auditChanges(['pinned' => false, 'series' => ''], ['pinned' => true, 'series' => 'Trip'])['pinned'] === ['no', 'yes'], 'audit shows pins and series');
+
+// Content: anchors, TOC, callouts, footnotes, embeds, galleries, progress bar
+$body = '<h2>First part</h2><p>Hello[^a] world.</p><h3>Sub</h3><p>[!tip] Be kind.</p><h2>First part</h2>'
+    . '<p>https://youtu.be/dQw4w9WgXcQ</p><p><img src="/a.jpg" alt=""><img src="/b.jpg" alt="b"></p><p>[^a]: A note.</p>';
+$out = CmsContent::render($body, ['toc' => 'auto', 'toc_min' => 3, 'progress' => true]);
+check(count($out['toc']) === 3 && $out['toc'][2]['id'] === 'first-part-2', 'content: headings get unique ids');
+check(str_contains($out['html'], 'class="cms-toc"') && str_contains($out['html'], 'href="#sub"'), 'content: table of contents');
+check(str_contains($out['html'], 'cms-callout cms-callout-tip') && !str_contains($out['html'], '[!tip]'), 'content: callout');
+check(str_contains($out['html'], 'href="#fn-a"') && str_contains($out['html'], 'class="cms-footnotes"') && !str_contains($out['html'], '[^a]'), 'content: footnote');
+check(str_contains($out['html'], 'youtube-nocookie.com/embed/dQw4w9WgXcQ'), 'content: video embed');
+check(str_contains($out['html'], 'class="cms-gallery"') && str_contains($out['html'], 'cms-progress-bar'), 'content: gallery and progress bar');
+check(!str_contains($out['html'], 'sneeze/') && !str_contains($out['html'], 'plugin-assets'), 'content: no studio references');
+$off = CmsContent::render('<h2>Only</h2>', ['anchors' => false]);
+checkSame($off['html'], '<h2 id="only">Only</h2>', 'content: anchors can be off');
+$stats = CmsContent::analyze('<p>' . str_repeat('This is a short sentence. ', 40) . '<img src="/x.jpg"></p>', ['title' => 'A decent post title here', 'tags' => ['a']]);
+check($stats['words'] === 200 && count($stats['missing_alt']) === 1 && $stats['readability']['score'] > 60, 'content: analysis counts words, alt text, readability');
+check($stats['seo']['total'] === 8 && $stats['seo']['passed'] >= 2, 'content: SEO checklist');
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");

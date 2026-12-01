@@ -118,6 +118,17 @@ On `posts.html` and the tag pages, the script redraws the element with `data-cms
 
 Post pages get `{{post.date}}`, `{{post.datetime}}`, `{{post.reading_time}}`, `{{#each post.tag_links}}` and `{{#each post.category_links}}` (`{{name}}`, `{{href}}`), `{{post.older}}` and `{{post.newer}}` (`{{post.older.title}}`, `{{post.older.href}}`), and `{{#each post.related}}`: up to three posts that share the most tags and categories, then the newest. The list gets `{{listing.heading}}`, `{{listing.is_term}}`, and `{{listing.feed}}`, and every item in `{{#each posts}}` has `{{date}}`, `{{datetime}}`, and `{{reading_time}}`.
 
+### Writing features
+
+- **Heading anchors and table of contents.** Every `h2`–`h4` in a post gets an `id` and a link icon (Design: *Link icons on headings*). *Table of contents* adds a contents list before the text when a post has enough headings; `{{post.toc}}` (`text`, `href`, `level`) and `{{post.has_toc}}` are also available to templates.
+- **Callouts, footnotes, galleries, embeds.** Written as plain paragraphs, so they work in the rich text editor: `[!note] text` (also `info`, `tip`, `warning`, `danger`) makes a callout; `[^1]` with a `[^1]: text` paragraph makes a footnote; a paragraph of two or more images is a gallery; a paragraph that is only a YouTube or Vimeo address becomes a responsive embed. The CSS is written next to the content, so published pages need nothing from the studio.
+- **Reading progress bar.** Design option; a few lines of inline script, no files.
+- **Link posts and notes.** *Post type* in the sidebar. Templates get `{{post.type}}`, `{{post.is_link}}`, `{{post.is_note}}` and `{{post.link}}`; `posts/index.json` items carry `type` and `link`.
+- **Snippets and post templates.** Save selected text as a snippet and insert it from the toolbar; save the whole text as a template and start new posts from it (stored in the `snippets` option).
+- **Duplicate.** In the post list and the editor; the copy is an unpublished draft.
+- **Calendar.** Posts by day; drag a draft or scheduled post to another day to reschedule it. Live posts keep their date.
+- **Writing helpers.** *Check the post* shows word count, reading time, a readability score, an eight-point SEO checklist and images without alt text. *Also check links* asks each external address (public hosts only, short timeout).
+
 ### Publishing
 
 Each post is a Sneeze page, so Sneeze writes `posts/{file}.html` when it publishes the page. Publish posts republishes every live post page, takes drafts and scheduled posts off the site, then writes `posts/index.json`, `posts.html`, the `posts/index.html` redirect, `feed.xml`, and the tag and category pages and feeds, and rewrites `sitemap.xml`. Publishing the whole site or a single post page does the same.

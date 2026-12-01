@@ -243,7 +243,7 @@ function wireWorkspace(sneeze, root, editors) {
         : `<button type="button" class="cms-table__title" data-open="${id}">${escapeHtml(post.title || '(no title)')}</button>`;
       const actions = filter === 'trash'
         ? `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-restore="${id}">Restore</button><button type="button" class="btn btn--ghost btn--sm" data-purge="${id}">Delete for good</button></span>`
-        : '';
+        : `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-duplicate="${id}">Duplicate</button></span>`;
       tr.innerHTML = `<td class="cms-table__check"><input type="checkbox" data-select="${id}" aria-label="Select ${escapeHtml(post.title)}"${selected.has(id) ? ' checked' : ''}></td>`
         + `<td>${title}${badges.length ? `<span class="cms-badges">${badges.join('')}</span>` : ''}${actions}</td>`
         + `<td class="cms-table__status cms-status--${filter === 'trash' ? 'trash' : (isScheduled(post) ? 'scheduled' : post.status)}">${escapeHtml(statusLabel(post))}</td>`
@@ -378,8 +378,11 @@ function wireWorkspace(sneeze, root, editors) {
     }
     const restore = event.target.closest('[data-restore]');
     const purge = event.target.closest('[data-purge]');
+    const duplicate = event.target.closest('[data-duplicate]');
     try {
-      if (restore) {
+      if (duplicate) {
+        await duplicatePost(Number(duplicate.dataset.duplicate));
+      } else if (restore) {
         const data = await call('posts/restore', { method: 'POST', body: JSON.stringify({ id: Number(restore.dataset.restore) }) });
         await loadTrash();
         await loadPosts();
@@ -417,6 +420,172 @@ function wireWorkspace(sneeze, root, editors) {
       note(error.message || 'Publish failed', true);
     }
   });
+
+  // ------------------------------------------------- duplicate, templates, snippets, calendar
+  let snippets = [];
+  const duplicatePost = async (id) => {
+    const data = await call('posts/duplicate', { method: 'POST', body: JSON.stringify({ id }) });
+    await loadPosts();
+    note(`Made “${data.post?.title || 'a copy'}” as a draft`);
+    return data.post;
+  };
+
+  const renderSnippets = () => {
+    const pick = $('#cms-snippet-pick');
+    const tpl = $('#cms-template-pick');
+    const fill = (select, kind, first) => {
+      if (!select) return;
+      select.innerHTML = `<option value="">${first}</option>` + snippets.filter((item) => item.kind === kind)
+        .map((item) => `<option value="${item.id}">${escapeHtml(item.name)}</option>`).join('');
+      select.hidden = select.options.length < 2;
+    };
+    fill(pick, 'snippet', 'Insert snippet…');
+    fill(tpl, 'template', 'Blank post');
+  };
+  const loadSnippets = async () => {
+    try {
+      snippets = (await call('posts/snippets')).snippets || [];
+    } catch {
+      snippets = [];
+    }
+    renderSnippets();
+  };
+  $('#cms-snippet-pick')?.addEventListener('change', (event) => {
+    const item = snippets.find((row) => String(row.id) === event.target.value);
+    event.target.value = '';
+    if (item) {
+      body.insertHtml(item.html);
+      changed();
+    }
+  });
+  $('#cms-snippet-save')?.addEventListener('click', async () => {
+    const name = $('#cms-snippet-name').value.trim();
+    const html = body.selectionHtml() || '';
+    if (!name || !html.trim()) {
+      note('Select some text and type a name for the snippet', true);
+      return;
+    }
+    try {
+      snippets = (await call('posts/snippets', { method: 'POST', body: JSON.stringify({ name, kind: 'snippet', html }) })).snippets || [];
+      $('#cms-snippet-name').value = '';
+      renderSnippets();
+      note(`Saved snippet “${name}”`);
+    } catch (error) {
+      note(error.message || 'Could not save the snippet', true);
+    }
+  });
+  $('#cms-template-save')?.addEventListener('click', async () => {
+    const name = $('#cms-snippet-name').value.trim();
+    if (!name || !body.get().trim()) {
+      note('Type a name, and write something to keep as a template', true);
+      return;
+    }
+    try {
+      snippets = (await call('posts/snippets', { method: 'POST', body: JSON.stringify({ name, kind: 'template', html: body.get() }) })).snippets || [];
+      $('#cms-snippet-name').value = '';
+      renderSnippets();
+      note(`Saved the text as the post template “${name}”`);
+    } catch (error) {
+      note(error.message || 'Could not save the template', true);
+    }
+  });
+  $('#cms-duplicate-post')?.addEventListener('click', async () => {
+    const id = Number($('#cms-post-id').value || 0);
+    if (!id) return;
+    if (dirty) await save(false);
+    try {
+      const copy = await duplicatePost(id);
+      if (copy?.id) await openEditor(copy.id);
+    } catch (error) {
+      note(error.message || 'Could not duplicate the post', true);
+    }
+  });
+
+  // Calendar: drafts and scheduled posts can be dragged to another day.
+  let calendarMonth = new Date();
+  calendarMonth.setDate(1);
+  const dayKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const renderCalendar = () => {
+    const host = $('#cms-calendar-grid');
+    if (!host) return;
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    $('#cms-calendar-title').textContent = calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const first = new Date(year, month, 1);
+    const offset = (first.getDay() + 6) % 7; // Monday first
+    const days = new Date(year, month + 1, 0).getDate();
+    const byDay = {};
+    posts.forEach((post) => {
+      const stamp = String(post.published_at || '').slice(0, 10);
+      if (stamp) (byDay[stamp] = byDay[stamp] || []).push(post);
+    });
+    let html = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((name) => `<div class="cms-cal__head">${name}</div>`).join('');
+    for (let i = 0; i < offset; i += 1) html += '<div class="cms-cal__cell is-empty"></div>';
+    for (let day = 1; day <= days; day += 1) {
+      const key = dayKey(new Date(year, month, day));
+      const items = (byDay[key] || []).map((post) => {
+        const movable = !isLive(post);
+        return `<button type="button" class="cms-cal__post cms-status--${isScheduled(post) ? 'scheduled' : post.status}" data-cal-open="${post.id}"${movable ? ` draggable="true" data-cal-drag="${post.id}"` : ''} title="${escapeHtml(statusLabel(post))}">${escapeHtml(post.title || '(no title)')}</button>`;
+      }).join('');
+      html += `<div class="cms-cal__cell${key === dayKey(new Date()) ? ' is-today' : ''}" data-cal-day="${key}"><span class="cms-cal__num">${day}</span>${items}</div>`;
+    }
+    host.innerHTML = html;
+  };
+  const showCalendar = (on) => {
+    $('#cms-calendar').hidden = !on;
+    $('.cms-table-wrap', root).hidden = on;
+    $('#cms-toggle-calendar').textContent = on ? 'List' : 'Calendar';
+    if (on) renderCalendar();
+  };
+  $('#cms-toggle-calendar')?.addEventListener('click', () => showCalendar($('#cms-calendar').hidden));
+  $('#cms-calendar-prev')?.addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() - 1); renderCalendar(); });
+  $('#cms-calendar-next')?.addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });
+  $('#cms-calendar-grid')?.addEventListener('click', (event) => {
+    const open = event.target.closest('[data-cal-open]');
+    if (open) openEditor(Number(open.dataset.calOpen));
+  });
+  $('#cms-calendar-grid')?.addEventListener('dragstart', (event) => {
+    const drag = event.target.closest('[data-cal-drag]');
+    if (drag) event.dataTransfer.setData('text/plain', drag.dataset.calDrag);
+  });
+  $('#cms-calendar-grid')?.addEventListener('dragover', (event) => {
+    if (event.target.closest('[data-cal-day]')) event.preventDefault();
+  });
+  $('#cms-calendar-grid')?.addEventListener('drop', async (event) => {
+    const cell = event.target.closest('[data-cal-day]');
+    const id = Number(event.dataTransfer.getData('text/plain'));
+    if (!cell || !id) return;
+    event.preventDefault();
+    try {
+      await call('posts/reschedule', { method: 'POST', body: JSON.stringify({ id, date: cell.dataset.calDay }) });
+      await loadPosts();
+      renderCalendar();
+      note(`Moved to ${cell.dataset.calDay}`);
+    } catch (error) {
+      note(error.message || 'Could not move the post', true);
+    }
+  });
+
+  // Writing helpers: counts, readability, SEO checklist, alt text, link check.
+  let checkTimer = 0;
+  const runCheck = async (links = false) => {
+    const out = $('#cms-check-out');
+    out.textContent = 'Checking…';
+    try {
+      const payload = formPayload();
+      const report = await call('posts/check', { method: 'POST', body: JSON.stringify({ ...payload, check_links: links }) });
+      const rows = report.seo.checks.map((item) => `<li class="${item.ok ? 'is-ok' : 'is-bad'}">${item.ok ? '✓' : '✗'} ${escapeHtml(item.message)}</li>`).join('');
+      const alt = report.missing_alt.length ? `<p>Add alt text: ${report.missing_alt.map((item) => `<code>${escapeHtml(item.src)}</code>`).join(', ')}</p>` : '';
+      const linkRows = (report.link_results || []).map((item) => `<li class="${item.ok ? 'is-ok' : 'is-bad'}">${item.ok ? '✓' : '✗'} ${escapeHtml(item.url)} ${item.status ? `(${item.status})` : escapeHtml(item.note || '')}</li>`).join('');
+      out.innerHTML = `<p><strong>${report.words}</strong> words · ${report.reading_minutes} min read · readability ${report.readability.score} (${escapeHtml(report.readability.label)})</p>`
+        + `<p>SEO: ${report.seo.passed} of ${report.seo.total}</p><ul class="cms-checklist">${rows}</ul>${alt}`
+        + (linkRows ? `<p>Links</p><ul class="cms-checklist">${linkRows}</ul>` : '');
+    } catch (error) {
+      out.textContent = error.message || 'The check did not run';
+    }
+  };
+  $('#cms-run-check')?.addEventListener('click', () => runCheck(false));
+  $('#cms-check-links')?.addEventListener('click', () => runCheck(true));
 
   // ---------------------------------------------------------------- post editor
 
@@ -464,6 +633,8 @@ function wireWorkspace(sneeze, root, editors) {
       tags: $('#cms-post-tags').value,
       series: $('#cms-post-series').value,
       pinned: $('#cms-post-pinned').checked,
+      post_type: $('#cms-post-type').value,
+      link_url: $('#cms-post-link').value,
       published_at: $('#cms-post-published-at').value || null,
       seo_title: $('#cms-post-seo-title').value,
       seo_description: $('#cms-post-seo-description').value,
@@ -490,6 +661,8 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-post-tags').value = (post.tags || []).join(', ');
     $('#cms-post-series').value = post.series || '';
     $('#cms-post-pinned').checked = !!post.pinned;
+    $('#cms-post-type').value = post.post_type || 'article';
+    $('#cms-post-link').value = post.link_url || '';
     $('#cms-post-published-at').value = toLocalInput(post.published_at);
     $('#cms-post-seo-title').value = post.seo_title && post.seo_title !== post.title ? post.seo_title : '';
     $('#cms-post-seo-description').value = post.seo_description && post.seo_description !== post.excerpt ? post.seo_description : '';
@@ -612,7 +785,14 @@ function wireWorkspace(sneeze, root, editors) {
     showDraftBanner(localDraft(id || 0));
     loadRevisions();
     window.scrollTo?.({ top: 0 });
-    if (!id) titleInput.focus();
+    if (!id) {
+      const template = snippets.find((row) => String($('#cms-template-pick')?.value || '') === String(row.id));
+      if (template) {
+        body.set(template.html);
+        changed();
+      }
+      titleInput.focus();
+    }
     autoGrow();
   };
 
@@ -622,6 +802,7 @@ function wireWorkspace(sneeze, root, editors) {
     current = null;
     showEditor(false);
     await loadPosts().catch((error) => note(error.message || 'Could not load posts', true));
+    loadSnippets();
   };
 
   $('#cms-new-post')?.addEventListener('click', () => openEditor(0));
@@ -1861,6 +2042,15 @@ function createBodyEditor(root, editors, { pick, upload, change = () => {} }) {
         quill.history.clear();
       },
       range: () => quill.getSelection() || lastRange || endRange(),
+      insertHtml: (html) => {
+        const range = quill.getSelection() || lastRange || endRange();
+        if (range.length) quill.deleteText(range.index, range.length, 'user');
+        quill.clipboard.dangerouslyPasteHTML(range.index, String(html), 'user');
+      },
+      selectionHtml: () => {
+        const range = quill.getSelection() || lastRange;
+        return range && range.length && typeof quill.getSemanticHTML === 'function' ? quill.getSemanticHTML(range.index, range.length) : '';
+      },
       insertImages: (items, range) => {
         let index = range && typeof range.index === 'number' ? range.index : Math.max(quill.getLength() - 1, 0);
         if (range && range.length) quill.deleteText(range.index, range.length, 'user');
@@ -1912,6 +2102,13 @@ function createBodyEditor(root, editors, { pick, upload, change = () => {} }) {
       textarea.value = String(html || '');
     },
     range: () => null,
+    insertHtml: (html) => {
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      textarea.setRangeText(String(html), start, end, 'end');
+      textarea.focus();
+    },
+    selectionHtml: () => textarea.value.slice(textarea.selectionStart ?? 0, textarea.selectionEnd ?? 0),
     insertImages: (items) => {
       const html = items.filter((item) => imageSrc(item)).map((item) => (
         `<p><img src="${escapeHtml(imageSrc(item))}" alt="${escapeHtml(imageAlt(item))}"></p>`

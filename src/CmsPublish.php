@@ -344,6 +344,10 @@ HTML;
             'datetime' => self::isoDate($published),
             'reading_time' => CmsDesign::readingTime(self::readingMinutes($post), (string) $options['reading_time_label']),
             'href' => $href,
+            'type' => self::postType($post),
+            'is_link' => self::postType($post) === 'link',
+            'is_note' => self::postType($post) === 'note',
+            'link' => trim((string) ($post['link_url'] ?? '')),
         ];
     }
 
@@ -371,7 +375,16 @@ HTML;
             'categories' => self::labels($post['categories'] ?? []),
             'tags' => self::labels($post['tags'] ?? []),
             'pinned' => !empty($post['pinned']),
+            'type' => self::postType($post),
+            'link' => trim((string) ($post['link_url'] ?? '')),
         ];
+    }
+
+    /** article, link (a short comment on an address) or note (no title shown by themes that care). */
+    public static function postType(array $post): string
+    {
+        $type = (string) ($post['post_type'] ?? '');
+        return in_array($type, ['link', 'note'], true) ? $type : 'article';
     }
 
     /**

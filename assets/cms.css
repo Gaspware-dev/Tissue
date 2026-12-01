@@ -405,3 +405,20 @@ button.cms-table__title:hover { text-decoration: underline; }
 
 /* Focus mode: the editor takes the window */
 #cms-workspace.is-focus .cms-editor { max-width: 72rem; margin: 0 auto; }
+
+/* Calendar, checks, snippets */
+.cms-calendar__bar{display:flex;align-items:center;gap:.75rem;margin:.5rem 0}
+.cms-cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.cms-cal__head{font-size:.75rem;text-align:center;opacity:.7;padding:.25rem}
+.cms-cal__cell{min-height:5.5rem;padding:.25rem;border:1px solid rgba(127,127,127,.25);border-radius:.25rem;display:flex;flex-direction:column;gap:2px}
+.cms-cal__cell.is-empty{border-color:transparent}
+.cms-cal__cell.is-today{border-color:currentColor}
+.cms-cal__num{font-size:.75rem;opacity:.6}
+.cms-cal__post{font:inherit;font-size:.75rem;text-align:left;padding:.15rem .3rem;border:0;border-radius:.2rem;background:rgba(127,127,127,.15);color:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cms-cal__post[draggable="true"]{cursor:grab}
+.cms-cal__post.cms-status--scheduled{background:rgba(59,130,246,.2)}
+.cms-cal__post.cms-status--published{background:rgba(22,163,74,.2)}
+.cms-checklist{list-style:none;margin:.25rem 0;padding:0}
+.cms-checklist li{padding:.1rem 0}
+.cms-checklist .is-ok{color:#15803d}.cms-checklist .is-bad{color:#b45309}
+.cms-md-tools #cms-snippet-name{width:9rem}

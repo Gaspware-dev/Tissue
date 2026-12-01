@@ -10,6 +10,7 @@ require_once __DIR__ . '/src/CmsDesign.php';
 require_once __DIR__ . '/src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/src/CmsScan.php';
 require_once __DIR__ . '/src/CmsBlocks.php';
+require_once __DIR__ . '/src/CmsContent.php';
 require_once __DIR__ . '/src/CmsPosts.php';
 require_once __DIR__ . '/src/CmsMigrate.php';
 
@@ -1094,6 +1095,125 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return $this->bulk($api, new CmsStore($api), $body);
         });
 
+        // Writing helpers: counts, readability, SEO checklist, alt text and (on request) a check
+        // that the external links in the text still answer.
+        $api->route('POST', 'posts/check', function (array $body) use ($api): array {
+            $html = $api->cleanHtml($this->libraryPaths($api, (string) ($body['body_html'] ?? '')));
+            $report = CmsContent::analyze($html, [
+                'title' => (string) ($body['title'] ?? ''),
+                'excerpt' => (string) ($body['excerpt'] ?? ''),
+                'seo_title' => (string) ($body['seo_title'] ?? ''),
+                'seo_description' => (string) ($body['seo_description'] ?? ''),
+                'featured_image' => (string) ($body['featured_image'] ?? ''),
+                'tags' => $body['tags'] ?? [],
+                'categories' => $body['categories'] ?? [],
+            ]);
+            if (!empty($body['check_links'])) {
+                $report['link_results'] = [];
+                foreach (array_slice($report['links'], 0, 15) as $link) {
+                    if (preg_match('#^https?://#i', $link) === 1) {
+                        $report['link_results'][] = CmsContent::checkLink($link);
+                    }
+                }
+            }
+            unset($report['images']);
+            return $report;
+        });
+
+        $api->route('POST', 'posts/duplicate', function (array $body) use ($api): array {
+            $store = new CmsStore($api);
+            $source = $this->findById($store->posts(), (int) ($body['id'] ?? 0));
+            if ($source === null) {
+                return $this->fail('Post not found');
+            }
+            $title = 'Copy of ' . (string) $source['title'];
+            $copy = [
+                'id' => 0,
+                'title' => $title,
+                'slug' => CmsStore::slugify('', $title),
+                'file' => null,
+                'status' => 'draft',
+                'published_at' => null,
+                'pinned' => false,
+                'legacy_id' => 0,
+                'created_at' => date('Y-m-d H:i:s'),
+                'updated_at' => date('Y-m-d H:i:s'),
+                'updated_by' => (string) ($api->user()['username'] ?? ''),
+            ] + $source;
+            $saved = $store->pages()->save($copy, null);
+            $this->resetCaches();
+            $api->audit('post_created', $title, [
+                'label' => 'Duplicated post “' . (string) $source['title'] . '”',
+                'post_id' => (int) $saved['id'],
+                'from' => (int) $source['id'],
+            ]);
+            return ['post' => $this->forEditor($api, $saved)];
+        });
+
+        // The calendar: move a draft or scheduled post to another day, keeping its time.
+        $api->route('POST', 'posts/reschedule', function (array $body) use ($api): array {
+            $store = new CmsStore($api);
+            $post = $this->findById($store->posts(), (int) ($body['id'] ?? 0));
+            if ($post === null) {
+                return $this->fail('Post not found');
+            }
+            if ($post['status'] === 'published' && !CmsPublish::isScheduled($post)) {
+                return $this->fail('A live post keeps its date');
+            }
+            $day = (string) ($body['date'] ?? '');
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $day) !== 1 || strtotime($day) === false) {
+                return $this->fail('Pick a date');
+            }
+            $time = trim((string) ($post['published_at'] ?? '')) !== '' ? date('H:i:s', (int) CmsPublish::timestamp($post['published_at'])) : '09:00:00';
+            $record = ['published_at' => $day . ' ' . $time, 'updated_at' => date('Y-m-d H:i:s')] + $post;
+            $saved = $store->pages()->save($record, $post);
+            $this->resetCaches();
+            $api->audit('post_updated', (string) $post['title'], [
+                'label' => 'Moved post “' . $post['title'] . '” to ' . $day,
+                'post_id' => (int) $post['id'],
+                'changes' => CmsPublish::auditChanges($post, $saved),
+            ]);
+            return ['post' => $this->forEditor($api, $saved)];
+        });
+
+        // Snippets are pieces of text to insert; templates are starting points for new posts.
+        $api->route('GET', 'posts/snippets', function () use ($api): array {
+            return ['snippets' => $this->snippets($api)];
+        });
+        $api->route('POST', 'posts/snippets', function (array $body) use ($api): array {
+            $name = mb_substr(trim((string) ($body['name'] ?? '')), 0, 80);
+            if ($name === '') {
+                return $this->fail('Name required');
+            }
+            $kind = ($body['kind'] ?? '') === 'template' ? 'template' : 'snippet';
+            $html = $api->cleanHtml($this->libraryPaths($api, (string) ($body['html'] ?? '')));
+            $list = $this->snippets($api);
+            $id = (int) ($body['id'] ?? 0);
+            $found = false;
+            foreach ($list as &$row) {
+                if ($id > 0 && (int) $row['id'] === $id) {
+                    $row = ['id' => $id, 'name' => $name, 'kind' => $kind, 'html' => $html];
+                    $found = true;
+                }
+            }
+            unset($row);
+            if (!$found) {
+                $next = (int) $api->option('next_snippet_id', 0);
+                $id = max($next, ...array_map(static fn(array $r): int => (int) $r['id'] + 1, $list ?: [['id' => 0]]));
+                $api->setOption('next_snippet_id', $id + 1);
+                $list[] = ['id' => $id, 'name' => $name, 'kind' => $kind, 'html' => $html];
+            }
+            $api->setOption('snippets', array_values($list));
+            return ['snippets' => $list];
+        });
+        $api->route('DELETE', 'posts/snippets', function (array $body, array $query) use ($api): array {
+            unset($body);
+            $id = (int) ($query['id'] ?? 0);
+            $list = array_values(array_filter($this->snippets($api), static fn(array $r): bool => (int) $r['id'] !== $id));
+            $api->setOption('snippets', $list);
+            return ['snippets' => $list];
+        });
+
         // The Post side tab in the canvas (Pro mode): the post fields that are not page settings.
         $api->route('POST', 'posts/details', function (array $body) use ($api): array {
             $id = (int) ($body['id'] ?? 0);
@@ -1106,6 +1226,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'series' => mb_substr(trim((string) ($body['series'] ?? '')), 0, 120),
                 'author_url' => trim((string) ($body['author_url'] ?? '')),
                 'pinned' => !empty($body['pinned']) && $body['pinned'] !== 'false',
+                'type' => in_array((string) ($body['post_type'] ?? ''), ['link', 'note'], true) ? (string) $body['post_type'] : '',
+                'link' => $this->cleanLink((string) ($body['link_url'] ?? '')),
             ];
             foreach ($values as $key => $value) {
                 $api->setPageMeta($id, $key, $value === '' || $value === false ? null : $value);
@@ -1301,6 +1423,42 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      * @param array<string, mixed> $post
      * @return array<string, mixed>
      */
+    /** @return list<array{id: int, name: string, kind: string, html: string}> */
+    private function snippets(PluginApi $api): array
+    {
+        $out = [];
+        foreach ((array) $api->option('snippets', []) as $row) {
+            if (is_array($row) && (int) ($row['id'] ?? 0) > 0) {
+                $out[] = ['id' => (int) $row['id'], 'name' => (string) ($row['name'] ?? ''), 'kind' => ($row['kind'] ?? '') === 'template' ? 'template' : 'snippet', 'html' => (string) ($row['html'] ?? '')];
+            }
+        }
+        return $out;
+    }
+
+    private function cleanLink(string $url): string
+    {
+        $url = trim($url);
+        return preg_match('#^https?://[^\s<>"\']+$#i', $url) === 1 ? $url : '';
+    }
+
+    /**
+     * The body as visitors get it: heading anchors, table of contents, callouts, footnotes,
+     * galleries, embeds and the progress bar, as the design options say.
+     *
+     * @param array<string, mixed> $options
+     * @return array{html: string, toc: list<array<string, mixed>>}
+     */
+    private function decorateBody(string $html, array $options): array
+    {
+        return CmsContent::render($html, [
+            'anchors' => !empty($options['post_anchors']),
+            'toc' => (string) ($options['post_toc'] ?? 'off'),
+            'toc_label' => (string) ($options['toc_label'] ?? 'Contents'),
+            'toc_min' => (int) ($options['toc_min'] ?? 3),
+            'progress' => !empty($options['post_progress']),
+        ]);
+    }
+
     private function forEditor(PluginApi $api, array $post): array
     {
         $post = $this->withSchedule($post);
@@ -1429,6 +1587,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'tags' => CmsStore::stringList($body['tags'] ?? []),
             'series' => mb_substr(trim((string) ($body['series'] ?? '')), 0, 120),
             'pinned' => !empty($body['pinned']) && $body['pinned'] !== 'false',
+            'post_type' => in_array((string) ($body['post_type'] ?? ''), ['link', 'note'], true) ? (string) $body['post_type'] : 'article',
+            'link_url' => $this->cleanLink((string) ($body['link_url'] ?? '')),
             'status' => $status,
             'published_at' => $publishedAt === '' ? null : $publishedAt,
             'seo_title' => trim((string) ($body['seo_title'] ?? '')) ?: $title,
@@ -2377,6 +2537,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 } catch (Throwable) {
                     // Keep the stored body.
                 }
+                $decorated = $this->decorateBody((string) $value['post']['body'], $options);
+                $value['post']['body'] = $decorated['html'];
+                $value['post']['toc'] = $decorated['toc'];
+                $value['post']['has_toc'] = $decorated['toc'] !== [];
                 $head = $this->postPage($api, $post);
                 unset($head['title'], $head['slug']);
                 $value['page'] = array_merge($page, $head);
@@ -2449,6 +2613,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function templatePost(PluginApi $api, array $post, array $listed, array $options): array
     {
         $out = CmsPublish::templatePost($post, $api->publicPath(CmsPublish::postPath($post)), $options, $this->termHref($api, $options));
+        $decorated = $this->decorateBody((string) $out['body'], $options);
+        $out['body'] = $decorated['html'];
+        $out['toc'] = $decorated['toc'];
+        $out['has_toc'] = $decorated['toc'] !== [];
         // Alt text and size from the media library. Sneeze adds the focal point and crops itself
         // when it compiles the page.
         $media = $this->mediaFor($api, (string) $out['image']);
@@ -2969,6 +3137,8 @@ HTML;
       <div class="cms-posts-toolbar">
         <h3>Posts</h3>
         <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
+        <select id="cms-template-pick" aria-label="Start from a template" hidden></select>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-calendar">Calendar</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
       </div>
       <p class="muted">Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
@@ -2991,6 +3161,15 @@ HTML;
         <button type="button" class="btn btn--ghost btn--sm" id="cms-bulk-clear">Clear selection</button>
       </div>
       <p class="cms-trash-note" id="cms-trash-note" hidden><span>Posts in the trash are off the site and are deleted for good after 30 days. Restoring one brings it back as a draft.</span> <button type="button" class="btn btn--ghost btn--sm" id="cms-empty-trash">Empty trash</button></p>
+      <div class="cms-calendar" id="cms-calendar" hidden>
+        <div class="cms-calendar__bar">
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-prev" aria-label="Previous month">←</button>
+          <strong id="cms-calendar-title"></strong>
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-next" aria-label="Next month">→</button>
+          <span class="muted">Drag a draft or scheduled post to another day to reschedule it.</span>
+        </div>
+        <div class="cms-cal" id="cms-calendar-grid"></div>
+      </div>
       <div class="cms-table-wrap">
         <table class="cms-table" id="cms-post-table">
           <thead><tr>
@@ -3036,6 +3215,10 @@ HTML;
             <button type="button" class="btn btn--ghost btn--sm" id="cms-upload-image">Upload image</button>
             <input type="file" id="cms-upload-image-file" accept="image/*" multiple hidden>
             <span class="muted">or drop or paste images into the text</span>
+            <select id="cms-snippet-pick" aria-label="Insert a snippet" hidden></select>
+            <input type="text" id="cms-snippet-name" placeholder="Snippet name" aria-label="Name for a new snippet or template">
+            <button type="button" class="btn btn--ghost btn--sm" id="cms-snippet-save" title="Keep the selected text as a snippet">Save selection</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="cms-template-save" title="Keep the whole text as a template for new posts">Save as template</button>
           </div>
           <div class="quill-field cms-body-editor" id="cms-body-editor" hidden></div>
           <textarea id="cms-post-body" class="code-textarea" rows="24" spellcheck="false" placeholder="&lt;p&gt;Write the post here.&lt;/p&gt;" aria-label="Body"></textarea>
@@ -3053,6 +3236,13 @@ HTML;
             </div>
             <label class="cms-check"><input type="checkbox" id="cms-post-pinned"> <span>Pin to the top<small class="muted">First on posts.html and in Latest posts blocks.</small></span></label>
             <div class="contact-form__field"><label for="cms-post-slug">Slug</label><input type="text" id="cms-post-slug" placeholder="made from the title"></div>
+          </details>
+          <details class="cms-side">
+            <summary>Post type</summary>
+            <div class="contact-form__field"><label for="cms-post-type">Type</label>
+              <select id="cms-post-type"><option value="article">Article</option><option value="link">Link post (comments on an address)</option><option value="note">Note (short, no headline needed)</option></select>
+            </div>
+            <div class="contact-form__field"><label for="cms-post-link">Linked address</label><input type="url" id="cms-post-link" placeholder="https://"><small class="muted">For link posts. Templates read it as {{post.link}} and {{post.is_link}}.</small></div>
           </details>
           <details class="cms-side" open>
             <summary>Categories, tags and series</summary>
@@ -3098,12 +3288,17 @@ HTML;
               </select>
             </div>
           </details>
+          <details class="cms-side">
+            <summary>Writing helpers</summary>
+            <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-run-check">Check the post</button><button type="button" class="btn btn--ghost btn--sm" id="cms-check-links">Also check links</button></p>
+            <div class="cms-check-out muted" id="cms-check-out" aria-live="polite">Word count, readability, an SEO checklist and missing alt text.</div>
+          </details>
           <details class="cms-side" id="cms-revisions-box" open>
             <summary>History, comments and review</summary>
             <p class="muted cms-side__help">Every save is kept in the page history. Restoring a version there brings back its title, text and SEO fields.</p>
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-open-history">Version history</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-comments">Comments</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-review">Review</button></p>
           </details>
-          <p class="cms-side__danger"><button type="button" class="btn btn--ghost btn--sm" id="cms-delete-post">Move to trash</button></p>
+          <p class="cms-side__danger"><button type="button" class="btn btn--ghost btn--sm" id="cms-duplicate-post">Duplicate</button> <button type="button" class="btn btn--ghost btn--sm" id="cms-delete-post">Move to trash</button></p>
         </aside>
       </div>
     </form>
