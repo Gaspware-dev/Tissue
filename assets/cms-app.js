@@ -1,5 +1,5 @@
 export default async function boot(sneeze) {
-  const editors = await loadEditors();
+  const editors = studioEditors(sneeze);
   const workspace = document.getElementById('cms-workspace');
   if (workspace && workspace.dataset.booted !== '1') {
     workspace.dataset.booted = '1';
@@ -9,6 +9,16 @@ export default async function boot(sneeze) {
   if (bind && bind.dataset.booted !== '1') {
     bind.dataset.booted = '1';
     wireBind(sneeze, bind);
+  }
+  const dashboard = document.querySelector('[data-cms-dashboard]');
+  if (dashboard && dashboard.dataset.booted !== '1') {
+    dashboard.dataset.booted = '1';
+    wireDashboard(sneeze, dashboard);
+  }
+  const sideTab = document.querySelector('[data-cms-sidetab]');
+  if (sideTab && sideTab.dataset.booted !== '1') {
+    sideTab.dataset.booted = '1';
+    wireSideTab(sneeze, sideTab);
   }
   const pagePanel = document.getElementById('cms-page-panel');
   if (pagePanel && pagePanel.dataset.booted !== '1') {
@@ -419,7 +429,6 @@ function wireWorkspace(sneeze, root, editors) {
   let baseline = '';
   let dirty = false;
   let autosaveTimer = 0;
-  let revisions = [];
 
   // Unsaved edits are kept in this browser, per post, until the post is saved.
   const draftKey = (id) => `tissue-cms:draft:${window.location.host}:${sneeze.plugin.id}:${id || 'new'}`;
@@ -618,6 +627,59 @@ function wireWorkspace(sneeze, root, editors) {
   $('#cms-new-post')?.addEventListener('click', () => openEditor(0));
   $('#cms-editor-back')?.addEventListener('click', closeEditor);
 
+  // Posts opened from elsewhere in the studio (Simple mode opens a post page at #post-ID).
+  window.addEventListener('hashchange', () => {
+    const match = window.location.hash.match(/^#(?:post-(\d+)|new-post)$/);
+    if (!match) return;
+    const id = match[1] ? Number(match[1]) : 0;
+    if (form.hidden || Number($('#cms-post-id').value || 0) !== id) openEditor(id);
+  });
+
+  // The Post side tab in the canvas asks for the full post editor.
+  window.addEventListener('cms:open-post', (event) => openEditor(Number(event.detail || 0)));
+
+  // The studio opens a post in this workspace (Simple mode) and says which one.
+  if (sneeze.studio && typeof sneeze.studio.on === 'function') {
+    sneeze.studio.on('route', (route) => {
+      if (!route || route.page_kind !== 'cms.post' || !route.page_id) return;
+      if (form.hidden || Number($('#cms-post-id').value || 0) !== Number(route.page_id)) openEditor(Number(route.page_id));
+    });
+  }
+
+  // Focus mode: the studio hides its sidebar, top bar and panels around the editor.
+  const focusButton = $('#cms-focus-post');
+  const setFocus = (on) => {
+    if (sneeze.studio && typeof sneeze.studio.setFocusMode === 'function') sneeze.studio.setFocusMode(on);
+  };
+  if (focusButton) {
+    focusButton.hidden = !(sneeze.studio && typeof sneeze.studio.setFocusMode === 'function');
+    focusButton.addEventListener('click', () => setFocus(!sneeze.studio.isFocusMode()));
+    if (sneeze.studio && typeof sneeze.studio.on === 'function') {
+      sneeze.studio.on('focus', (on) => {
+        focusButton.textContent = on ? 'Leave focus' : 'Focus';
+        root.classList.toggle('is-focus', Boolean(on));
+      });
+    }
+  }
+
+  // Command palette entries with their own shortcuts (Ctrl/Cmd+K lists them, "?" shows the keys).
+  if (sneeze.studio && typeof sneeze.studio.registerCommand === 'function') {
+    const command = (cmd) => {
+      try {
+        sneeze.studio.registerCommand(cmd);
+      } catch {
+        // An older studio, or the shortcut is taken: the buttons still work.
+      }
+    };
+    const inWorkspace = () => {
+      if (sneeze.studio.openWorkspace) sneeze.studio.openWorkspace(`plugin-${sneeze.plugin.id}-cms`);
+    };
+    command({ id: 'cms-new-post', label: 'New post', keywords: ['write', 'blog', 'cms'], shortcut: 'mod+alt+n', bind: true, run: () => { inWorkspace(); openEditor(0); } });
+    command({ id: 'cms-publish-post', label: 'Save and publish this post', keywords: ['cms'], shortcut: 'mod+alt+p', bind: true, run: () => { if (!form.hidden) save(true); } });
+    command({ id: 'cms-focus', label: 'Focus mode for the post editor', keywords: ['distraction free', 'zen', 'cms'], shortcut: 'mod+alt+f', bind: true, run: () => { if (!form.hidden) setFocus(!sneeze.studio.isFocusMode()); } });
+    command({ id: 'cms-posts', label: 'All posts', keywords: ['cms', 'blog'], run: () => { inWorkspace(); closeEditor(); } });
+  }
+
   const save = async (publish) => {
     const payload = formPayload();
     if (!payload.title) {
@@ -755,58 +817,22 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-word-count').textContent = words ? `${words} ${words === 1 ? 'word' : 'words'} · ${Math.max(1, Math.round(words / 220))} min read` : '';
   }
 
-  // ---------------------------------------------------------------- revisions
+  // ------------------------------------------------- history, comments, review
+  // A post is a Sneeze page, so these are the studio's own panels for that page.
 
-  const revisionList = $('#cms-revisions');
-  async function loadRevisions() {
+  function loadRevisions() {
     const id = Number($('#cms-post-id').value || 0);
-    revisions = [];
     $('#cms-revisions-box').hidden = !id;
-    if (!id) return;
-    try {
-      revisions = (await call(`posts/revisions?id=${id}`)).revisions || [];
-    } catch {
-      revisions = [];
-    }
-    $('#cms-revisions-count').textContent = revisions.length ? `(${revisions.length})` : '';
-    revisionList.innerHTML = revisions.length
-      ? revisions.map((rev, i) => `<li><button type="button" class="cms-revisions__item" data-rev="${i}"><strong>${escapeHtml(formatWhen(rev.saved_at))}</strong><span class="muted">${escapeHtml(rev.saved_by || '')}${rev.saved_by ? ' · ' : ''}${escapeHtml(rev.title || '')}</span></button></li>`).join('')
-      : '<li class="muted">No earlier versions yet. Each save keeps the one before it.</li>';
   }
-
-  const revisionModal = $('#cms-revision-modal');
-  let openRevision = null;
-  revisionList?.addEventListener('click', (event) => {
-    const item = event.target.closest('[data-rev]');
-    if (!item) return;
-    openRevision = revisions[Number(item.dataset.rev)] || null;
-    if (!openRevision) return;
-    $('#cms-revision-title').textContent = `Version from ${formatWhen(openRevision.saved_at)}${openRevision.saved_by ? ` by ${openRevision.saved_by}` : ''}`;
-    $('#cms-revision-body').innerHTML = revisionDiff(openRevision, formPayload());
-    revisionModal.hidden = false;
-  });
-  $('#cms-revision-close')?.addEventListener('click', () => { revisionModal.hidden = true; });
-  revisionModal?.addEventListener('click', (event) => {
-    if (event.target === revisionModal) revisionModal.hidden = true;
-  });
-  $('#cms-revision-restore')?.addEventListener('click', () => {
-    if (!openRevision) return;
-    // Content comes back; the status, date and pin stay as they are now.
-    const keep = formPayload();
-    fillPost({
-      ...current,
-      ...openRevision,
-      id: current?.id,
-      status: keep.status,
-      published_at: keep.published_at,
-      pinned: keep.pinned,
-      body_editor: openRevision.body_editor ?? openRevision.body_html,
-      featured_preview: openRevision.featured_image === current?.featured_image ? current?.featured_preview : '',
-    });
-    revisionModal.hidden = true;
-    autosave();
-    note('That version is in the editor. Save to keep it.');
-  });
+  const studioPanel = (name) => () => {
+    const id = Number($('#cms-post-id').value || 0);
+    const open = sneeze.studio && sneeze.studio[name];
+    if (!id || typeof open !== 'function') return;
+    open(id);
+  };
+  $('#cms-open-history')?.addEventListener('click', studioPanel('openHistory'));
+  $('#cms-open-comments')?.addEventListener('click', studioPanel('openComments'));
+  $('#cms-open-review')?.addEventListener('click', studioPanel('openReview'));
 
   // ---------------------------------------------------------------- sources
 
@@ -1126,8 +1152,7 @@ function wireWorkspace(sneeze, root, editors) {
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (revisionModal && !revisionModal.hidden) revisionModal.hidden = true;
-    else if (previewModal && !previewModal.hidden) previewModal.hidden = true;
+    if (previewModal && !previewModal.hidden) previewModal.hidden = true;
   });
 
   call('me').then((data) => {
@@ -1168,89 +1193,7 @@ function htmlText(html) {
   return (doc.body.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
 }
 
-const REVISION_LABELS = [
-  ['title', 'Title'], ['slug', 'Slug'], ['excerpt', 'Excerpt'], ['featured_image', 'Featured image'],
-  ['categories', 'Categories'], ['tags', 'Tags'], ['series', 'Series'], ['author_name', 'Author'], ['author_url', 'Author link'],
-  ['seo_title', 'SEO title'], ['seo_description', 'Meta description'], ['og_image', 'Social image'], ['canonical_url', 'Canonical URL'], ['robots', 'Search engines'],
-];
 
-// What changed between a saved version and the editor now: the fields that differ and the
-// body text, word by word.
-function revisionDiff(rev, now) {
-  const flat = (value) => (Array.isArray(value) ? value.join(', ') : String(value ?? '')).trim();
-  const rows = [];
-  REVISION_LABELS.forEach(([field, label]) => {
-    let before = flat(rev[field]);
-    let after = flat(field === 'categories' || field === 'tags' ? splitList(now[field]) : now[field]);
-    // The server fills these from the title, excerpt and image when they are left empty.
-    if (field === 'seo_title' && before === flat(rev.title)) before = '';
-    if (field === 'seo_description' && before === flat(rev.excerpt)) before = '';
-    if (field === 'og_image' && before === flat(rev.featured_image)) before = '';
-    if (field === 'robots') { before = before || 'index,follow'; after = after || 'index,follow'; }
-    if (before !== after) rows.push(`<tr><th>${escapeHtml(label)}</th><td>${diffWords(before, after)}</td></tr>`);
-  });
-  const imgs = (html) => (String(html || '').match(/<img\b/gi) || []).length;
-  const beforeText = htmlText(rev.body_html);
-  const afterText = htmlText(now.body_html);
-  const imageNote = imgs(rev.body_html) !== imgs(now.body_html)
-    ? `<p class="muted">Images in the body: ${imgs(rev.body_html)} then, ${imgs(now.body_html)} now.</p>` : '';
-  const bodyHtml = beforeText === afterText
-    ? `<p class="muted">The text of the body is the same${imageNote ? '' : '.'}</p>${imageNote}`
-    : `${imageNote}<div class="cms-diff">${diffWords(beforeText, afterText)}</div>`;
-  return (rows.length ? `<table class="cms-revision__fields"><tbody>${rows.join('')}</tbody></table>` : '<p class="muted">The title and settings are the same as now.</p>')
-    + `<h4>Body</h4>${bodyHtml}`;
-}
-
-// A word-level diff: common words plain, removed ones in <del>, added ones in <ins>.
-function diffWords(before, after) {
-  const a = String(before).split(/(\s+)/).filter((t) => t !== '');
-  const b = String(after).split(/(\s+)/).filter((t) => t !== '');
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA -= 1; endB -= 1; }
-  const midA = a.slice(start, endA);
-  const midB = b.slice(start, endB);
-  const out = [escapeHtml(a.slice(0, start).join(''))];
-  const del = (tokens) => (tokens.length ? `<del>${escapeHtml(tokens.join(''))}</del>` : '');
-  const ins = (tokens) => (tokens.length ? `<ins>${escapeHtml(tokens.join(''))}</ins>` : '');
-  if (midA.length * midB.length > 2500000) {
-    // Too long to compare word by word: show the changed stretch as removed, then added.
-    out.push(del(midA), ins(midB));
-  } else {
-    const n = midA.length;
-    const m = midB.length;
-    const table = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-    for (let i = n - 1; i >= 0; i -= 1) {
-      for (let j = m - 1; j >= 0; j -= 1) {
-        table[i][j] = midA[i] === midB[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    let removed = [];
-    let added = [];
-    const flush = () => { out.push(del(removed), ins(added)); removed = []; added = []; };
-    while (i < n || j < m) {
-      if (i < n && j < m && midA[i] === midB[j]) {
-        flush();
-        out.push(escapeHtml(midA[i]));
-        i += 1;
-        j += 1;
-      } else if (j < m && (i === n || table[i][j + 1] >= table[i + 1][j])) {
-        added.push(midB[j]);
-        j += 1;
-      } else {
-        removed.push(midA[i]);
-        i += 1;
-      }
-    }
-    flush();
-  }
-  out.push(escapeHtml(a.slice(endA).join('')));
-  return out.join('').replace(/\n/g, '<br>') || '<span class="muted">(empty)</span>';
-}
 
 function formatDay(value) {
   const date = new Date(String(value || '').replace(' ', 'T'));
@@ -1322,13 +1265,20 @@ function wireDesign(root, call, note, editors) {
   };
 
   const mountEditor = () => {
-    if (cm || typeof window.CodeMirror !== 'function') return;
-    if (editors && !editors.visualEditorsEnabled()) return;
+    if (cm || !editors || !editors.visualEditorsEnabled() || !editors.api.available().code) return;
     const details = root.querySelector('#cms-design-code');
     if (!details.open) return;
     const host = root.querySelector('#cms-design-editor');
     textarea.hidden = true;
-    cm = window.CodeMirror(host, { value: textarea.value, mode: MODES[lang], lineNumbers: true, lineWrapping: true });
+    const mountedCode = editors.api.code(host, { value: textarea.value, mode: MODES[lang] });
+    cm = mountedCode && mountedCode.kind === 'codemirror' ? mountedCode.cm : null;
+    if (!cm) {
+      if (mountedCode && typeof mountedCode.destroy === 'function') mountedCode.destroy();
+      textarea.hidden = false;
+      return;
+    }
+    cm.setOption('lineNumbers', true);
+    cm.setOption('lineWrapping', true);
     cm.on('change', (instance, change) => {
       if (change.origin === 'setValue') return;
       onCodeInput();
@@ -1749,18 +1699,47 @@ function wireBind(sneeze) {
   });
 }
 
-// Sneeze's own editor helpers, the same module instance the studio uses, so the
-// "visual editors" setting applies here too. Null when the studio has none.
-async function loadEditors() {
-  const script = Array.from(document.querySelectorAll('script[type="module"][src]'))
-    .find((el) => /\/js\/admin\.js(?:[?#]|$)/.test(el.getAttribute('src') || ''));
-  if (!script) return null;
-  try {
-    const mod = await import(new URL('editors.js', script.src).href);
-    return typeof mod.visualEditorsEnabled === 'function' && typeof mod.mountCodeEditor === 'function' ? mod : null;
-  } catch {
-    return null;
-  }
+// The studio's editors (Plugin API 6, sneeze.editors): Quill for rich text and
+// CodeMirror for code, following the studio's "Visual editors" setting. Null
+// when the studio has none, and the CMS falls back to plain text boxes.
+function studioEditors(sneeze) {
+  const ed = sneeze && sneeze.editors;
+  if (!ed || typeof ed.available !== 'function') return null;
+  const mounted = new WeakMap();
+  const CODE_MODES = { js: 'javascript', css: 'css', html: 'htmlmixed', json: 'javascript' };
+  return {
+    api: ed,
+    visualEditorsEnabled: () => Boolean(ed.available().visual),
+    // A CodeMirror over a textarea, kept in sync with it. Returns the CodeMirror instance or null.
+    mountCodeEditor(textarea, lang) {
+      const can = ed.available();
+      if (!can.visual || !can.code || !textarea) return null;
+      const host = document.createElement('div');
+      host.className = 'cms-code-host';
+      textarea.insertAdjacentElement('afterend', host);
+      const editor = ed.code(host, {
+        mode: CODE_MODES[lang] || lang,
+        value: textarea.value,
+        onChange: (value) => {
+          textarea.value = value;
+          textarea.dispatchEvent(new Event('input'));
+        },
+      });
+      if (!editor || editor.kind !== 'codemirror') {
+        if (editor && typeof editor.destroy === 'function') editor.destroy();
+        host.remove();
+        return null;
+      }
+      textarea.hidden = true;
+      mounted.set(textarea, editor);
+      return editor.cm;
+    },
+    setCodeValue(textarea, value) {
+      textarea.value = value;
+      const editor = mounted.get(textarea);
+      if (editor) editor.setValue(value);
+    },
+  };
 }
 
 const QUILL_TOOLBAR = [
@@ -1798,21 +1777,33 @@ function createBodyEditor(root, editors, { pick, upload, change = () => {} }) {
   const settingOn = !editors || editors.visualEditorsEnabled();
   const normalize = (html) => {
     const clean = String(html || '').replace(/&nbsp;/g, ' ');
-    if (editors && typeof editors.normalizeQuillHtml === 'function') return editors.normalizeQuillHtml(clean);
     return emptyHtml(clean) ? '' : clean.trim();
   };
 
-  if (settingOn && typeof window.Quill === 'function' && host) {
+  // The studio mounts its own Quill (sneeze.editors.richText), so the post body
+  // gets the same editor, formats and toolbar look as the rest of the studio.
+  let rich = null;
+  if (settingOn && editors && editors.api.available().quill && host) {
     const mount = document.createElement('div');
     host.appendChild(mount);
-    const quill = new window.Quill(mount, {
-      theme: 'snow',
+    rich = editors.api.richText(mount, {
       placeholder: 'Write the post here…',
-      modules: {
-        toolbar: { container: QUILL_TOOLBAR, handlers: { image: () => pick() } },
-        uploader: { mimetypes: IMAGE_TYPES, handler: (range, files) => upload(files, range) },
-      },
+      toolbar: { container: QUILL_TOOLBAR, handlers: { image: () => pick() } },
     });
+    if (!rich || rich.kind !== 'quill' || !rich.quill) {
+      if (rich && typeof rich.destroy === 'function') rich.destroy();
+      mount.remove();
+      rich = null;
+    }
+  }
+  if (rich) {
+    const quill = rich.quill;
+    // Pasted and dropped images go to the media library instead of into the post as data.
+    const uploader = quill.getModule('uploader');
+    if (uploader && uploader.options) {
+      uploader.options.mimetypes = IMAGE_TYPES;
+      uploader.options.handler = (range, files) => upload(files, range);
+    }
     host.hidden = false;
     textarea.hidden = true;
     if (hint) hint.hidden = true;
@@ -1961,4 +1952,95 @@ function formatWhen(value) {
   const date = new Date(String(value || '').replace(' ', 'T'));
   if (Number.isNaN(date.getTime())) return String(value || '');
   return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+// ------------------------------------------------------------------ dashboard
+// Under the studio dashboard: drafts to finish, what is scheduled, and the newest posts.
+function wireDashboard(sneeze, root) {
+  const call = (path, options) => sneeze.api(`api/plugin/${sneeze.plugin.id}/${path}`, options);
+  const open = (id) => {
+    if (sneeze.studio && typeof sneeze.studio.openPage === 'function') sneeze.studio.openPage(id);
+  };
+  const row = (post, when) => `<li><button type="button" class="cms-dash__post" data-id="${Number(post.id)}"><strong>${escapeHtml(post.title || 'Untitled')}</strong><span class="muted">${escapeHtml(when)}</span></button></li>`;
+  const render = (posts) => {
+    const drafts = posts.filter((p) => p.status !== 'published').slice(0, 5);
+    const scheduled = posts.filter((p) => p.scheduled).sort((a, b) => String(a.published_at).localeCompare(String(b.published_at))).slice(0, 5);
+    const live = posts.filter((p) => p.status === 'published' && !p.scheduled).slice(0, 5);
+    const list = (title, items, when) => (items.length
+      ? `<div class="cms-dash__col"><h3>${title}</h3><ul>${items.map((p) => row(p, when(p))).join('')}</ul></div>`
+      : '');
+    root.innerHTML = `<div class="cms-dash__bar"><strong>Posts</strong><span class="muted">${live.length ? '' : 'Nothing published yet.'}</span><button type="button" class="btn btn--primary btn--sm" data-cms-dash-new>New post</button></div>`
+      + `<div class="cms-dash__cols">${list('Drafts', drafts, (p) => `edited ${formatWhen(p.updated_at)}`)}${list('Scheduled', scheduled, (p) => formatWhen(p.published_at))}${list('Latest', live, (p) => formatWhen(p.published_at))}</div>`;
+  };
+  root.addEventListener('click', (event) => {
+    const post = event.target.closest('[data-id]');
+    if (post) open(Number(post.dataset.id));
+    if (event.target.closest('[data-cms-dash-new]')) {
+      if (sneeze.studio && sneeze.studio.openWorkspace) sneeze.studio.openWorkspace(`plugin-${sneeze.plugin.id}-cms`);
+      window.dispatchEvent(new CustomEvent('cms:open-post', { detail: 0 }));
+    }
+  });
+  call('posts').then((data) => render((data && data.posts) || [])).catch(() => {
+    root.innerHTML = '<p class="muted">Posts could not be loaded.</p>';
+  });
+}
+
+// ------------------------------------------------------------------- side tab
+// Pro mode edits a post in the canvas. This tab holds what the page settings do
+// not: status, excerpt, series, pin and author link, and a way back to the post editor.
+function wireSideTab(sneeze, root) {
+  const call = (path, options) => sneeze.api(`api/plugin/${sneeze.plugin.id}/${path}`, options);
+  let postId = 0;
+  const show = async (page) => {
+    postId = page && page.page_kind === 'cms.post' ? Number(page.id) : 0;
+    if (!postId) {
+      root.innerHTML = '<p class="muted">This tab shows the post settings when a post is open. Posts are listed in the CMS workspace.</p>';
+      return;
+    }
+    let post;
+    try {
+      post = (await call(`posts?id=${postId}`)).post;
+    } catch (error) {
+      root.innerHTML = `<p class="muted">${escapeHtml(error.message || 'The post could not be loaded.')}</p>`;
+      return;
+    }
+    const state = post.status !== 'published' ? 'Draft' : (post.scheduled ? `Scheduled for ${formatWhen(post.published_at)}` : 'Published');
+    root.innerHTML = `
+      <p><span class="cms-pill">${escapeHtml(state)}</span>${post.address ? ` <a href="${escapeHtml(post.address)}" target="_blank" rel="noopener">${escapeHtml(post.address)}</a>` : ''}</p>
+      <div class="contact-form__field"><label for="cms-side-excerpt">Excerpt</label><textarea id="cms-side-excerpt" rows="3">${escapeHtml(post.excerpt || '')}</textarea></div>
+      <div class="contact-form__field"><label for="cms-side-series">Series</label><input type="text" id="cms-side-series" value="${escapeHtml(post.series || '')}"></div>
+      <div class="contact-form__field"><label for="cms-side-author-url">Author link</label><input type="url" id="cms-side-author-url" value="${escapeHtml(post.author_url || '')}"></div>
+      <label class="cms-check"><input type="checkbox" id="cms-side-pinned"${post.pinned ? ' checked' : ''}> Pin to the top of the lists</label>
+      <p class="cms-side__actions"><button type="button" class="btn btn--primary btn--sm" data-cms-side-save>Save post details</button><button type="button" class="btn btn--ghost btn--sm" data-cms-side-editor>Open in post editor</button></p>
+      <p class="muted cms-side__help">Author, date, categories, tags and image are in the page settings. Publish from the top bar as with any page.</p>`;
+  };
+  root.addEventListener('click', async (event) => {
+    if (!postId) return;
+    if (event.target.closest('[data-cms-side-editor]')) {
+      if (sneeze.studio && sneeze.studio.openWorkspace) sneeze.studio.openWorkspace(`plugin-${sneeze.plugin.id}-cms`);
+      window.dispatchEvent(new CustomEvent('cms:open-post', { detail: postId }));
+      return;
+    }
+    if (!event.target.closest('[data-cms-side-save]')) return;
+    try {
+      await call('posts/details', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: postId,
+          excerpt: root.querySelector('#cms-side-excerpt').value,
+          series: root.querySelector('#cms-side-series').value,
+          author_url: root.querySelector('#cms-side-author-url').value,
+          pinned: root.querySelector('#cms-side-pinned').checked,
+        }),
+      });
+      if (sneeze.studio && sneeze.studio.notify) sneeze.studio.notify('Post details saved');
+    } catch (error) {
+      if (sneeze.studio && sneeze.studio.notify) sneeze.studio.notify(error.message || 'Could not save', true);
+    }
+  });
+  if (sneeze.studio && typeof sneeze.studio.on === 'function') {
+    sneeze.studio.on('page', show);
+    const state = typeof sneeze.studio.getState === 'function' ? sneeze.studio.getState() : null;
+    show(state && state.page);
+  }
 }

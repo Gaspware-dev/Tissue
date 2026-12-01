@@ -12,38 +12,99 @@ class CmsStore
     {
     }
 
-    /** @return list<array<string, mixed>> */
-    public function posts(): array
+    /** Posts live in Sneeze pages of the cms.post kind; one reader per request. */
+    private static ?CmsPosts $pages = null;
+
+    private static ?PluginApi $pagesApi = null;
+
+    public function pages(): CmsPosts
     {
-        return $this->list('posts');
+        if (self::$pages === null || self::$pagesApi !== $this->api) {
+            self::$pages = new CmsPosts($this->api);
+            self::$pagesApi = $this->api;
+        }
+        return self::$pages;
     }
 
-    /** @param list<array<string, mixed>> $posts */
-    public function savePosts(array $posts): void
+    /** Forget the posts read this request, after something else changed pages. */
+    public static function forgetPages(): void
     {
-        $this->api->setOption('posts', array_values($posts));
+        self::$pages?->reset();
+    }
+
+    /** @return list<array<string, mixed>> posts that are not in the trash */
+    public function posts(): array
+    {
+        return $this->pages()->posts();
+    }
+
+    /**
+     * Store a list of posts: changed and new records are saved to their pages, and posts that
+     * are no longer in the list move to the trash (the caller adds them to saveTrash()).
+     *
+     * @param list<array<string, mixed>> $posts
+     * @return list<array<string, mixed>> the stored records, new ones with their page id
+     */
+    public function savePosts(array $posts): array
+    {
+        $pages = $this->pages();
+        $current = [];
+        foreach ([...$pages->posts(), ...$pages->trash()] as $post) {
+            $current[(int) $post['id']] = $post;
+        }
+        $kept = [];
+        $out = [];
+        foreach ($posts as $post) {
+            $id = (int) ($post['id'] ?? 0);
+            $previous = $current[$id] ?? null;
+            if ($previous !== null && $previous['trashed_at'] === null
+                && $pages->pageData($previous, $previous) === $pages->pageData($post, $previous)) {
+                $kept[$id] = true;
+                $out[] = $previous;
+                continue;
+            }
+            $saved = $pages->save($previous === null ? ['id' => 0] + $post : $post, $previous);
+            $kept[(int) $saved['id']] = true;
+            $out[] = $saved;
+        }
+        foreach ($current as $id => $post) {
+            if (!isset($kept[$id]) && $post['trashed_at'] === null) {
+                $pages->trashPost($id, date('Y-m-d H:i:s'));
+            }
+        }
+        return $out;
     }
 
     /** Posts in the trash, each with trashed_at. They are off the site and purged after TRASH_DAYS. */
     public const TRASH_DAYS = 30;
 
-    /** Saved versions kept per post. */
-    public const REVISIONS_KEEP = 25;
-
     /** @return list<array<string, mixed>> */
     public function trash(): array
     {
-        return $this->list('trash');
-    }
-
-    /** @param list<array<string, mixed>> $posts */
-    public function saveTrash(array $posts): void
-    {
-        $this->api->setOption('trash', $posts === [] ? null : array_values($posts));
+        return $this->pages()->trash();
     }
 
     /**
-     * Earlier versions of a post, newest first.
+     * Store the trash: posts no longer in it are deleted for good, unless they were restored.
+     *
+     * @param list<array<string, mixed>> $posts
+     */
+    public function saveTrash(array $posts): void
+    {
+        $keep = [];
+        foreach ($posts as $post) {
+            $keep[(int) ($post['id'] ?? 0)] = true;
+        }
+        foreach ($this->pages()->trash() as $post) {
+            if (!isset($keep[(int) $post['id']])) {
+                $this->pages()->purge((int) $post['id']);
+            }
+        }
+    }
+
+    /**
+     * Revisions saved by versions before 3.0, newest first. 3.0 moves them into Sneeze's page
+     * history (see CmsMigrate); until then they stay in the rev_{id} options.
      *
      * @return list<array<string, mixed>>
      */
@@ -52,28 +113,8 @@ class CmsStore
         return $postId > 0 ? $this->list('rev_' . $postId) : [];
     }
 
-    /**
-     * Keep $before as a revision of the post, unless it matches the newest one already kept.
-     *
-     * @param array<string, mixed> $before the stored post before this save
-     */
-    public function addRevision(array $before, string $savedBy = ''): void
-    {
-        $id = (int) ($before['id'] ?? 0);
-        if ($id < 1) {
-            return;
-        }
-        $snapshot = self::revisionFields($before);
-        $list = $this->revisions($id);
-        if ($list !== [] && self::revisionFields($list[0]) === $snapshot) {
-            return;
-        }
-        $snapshot['rev'] = (int) ($list[0]['rev'] ?? 0) + 1;
-        $snapshot['saved_at'] = (string) ($before['updated_at'] ?? date('Y-m-d H:i:s'));
-        $snapshot['saved_by'] = (string) ($before['updated_by'] ?? $savedBy);
-        array_unshift($list, $snapshot);
-        $this->api->setOption('rev_' . $id, array_slice($list, 0, self::REVISIONS_KEEP));
-    }
+    /** Saved versions older versions kept per post. Sneeze's page history keeps them now. */
+    public const REVISIONS_KEEP = 25;
 
     public function dropRevisions(int $postId): void
     {
@@ -154,35 +195,6 @@ class CmsStore
         return $source;
     }
 
-    /**
-     * Posts published before file names were stored keep {slug}.html, so their URLs stay.
-     * Runs once.
-     */
-    public function migratePostFiles(): void
-    {
-        if ($this->api->option('post_files', 0) === 1) {
-            return;
-        }
-        $posts = $this->posts();
-        $changed = false;
-        foreach ($posts as &$post) {
-            if (($post['status'] ?? '') === 'published' && trim((string) ($post['file'] ?? '')) === '' && (string) ($post['slug'] ?? '') !== '') {
-                $post['file'] = (string) $post['slug'];
-                $changed = true;
-            }
-        }
-        unset($post);
-        if ($changed) {
-            $this->savePosts($posts);
-        }
-        $this->api->setOption('post_files', 1);
-    }
-
-    public function allocatePostId(): int
-    {
-        return $this->allocate('next_post_id', $this->posts());
-    }
-
     public function allocateSourceId(): int
     {
         return $this->allocate('next_source_id', $this->sources());
@@ -213,7 +225,7 @@ class CmsStore
     }
 
     /** @return list<array<string, mixed>> */
-    private function list(string $key): array
+    public function list(string $key): array
     {
         $value = $this->api->option($key, []);
         if (!is_array($value) || !array_is_list($value)) {
