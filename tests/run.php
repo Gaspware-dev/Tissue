@@ -304,6 +304,12 @@ checkSame(CmsPublish::templatePost([
     'category_links' => [['name' => 'News', 'href' => ''], ['name' => 'Notes', 'href' => '']],
     'tag_links' => [],
     'has_terms' => true,
+    'authors' => [],
+    'lang' => '',
+    'translations' => [],
+    'has_translations' => false,
+    'author_links' => [],
+    'has_coauthors' => false,
     'published_at' => '',
     'date' => '',
     'datetime' => '',
@@ -444,7 +450,7 @@ check(!array_key_exists('nope', $clean), 'design drops unknown keys');
 checkSame(CmsDesign::clean(null), CmsDesign::defaults(), 'design defaults when nothing is stored');
 check(array_keys(CmsDesign::clean([])) === array_column(CmsDesign::schema(), 'key'), 'design covers every option');
 // These options are applied in PHP (dates, headings, which pages exist), not read by a template.
-$phpOptions = ['series_label', 'list_heading', 'taxonomy_pages', 'tag_heading', 'category_heading', 'date_format', 'date_show_time', 'reading_time_label'];
+$phpOptions = ['author_pages', 'author_heading', 'series_label', 'list_heading', 'taxonomy_pages', 'tag_heading', 'category_heading', 'date_format', 'date_show_time', 'reading_time_label'];
 foreach (CmsDesign::schema() as $option) {
     if (in_array($option['key'], $phpOptions, true)) {
         continue;

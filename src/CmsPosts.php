@@ -140,9 +140,10 @@ final class CmsPosts
         }
         $robots = trim((string) ($meta['robots'] ?? ''));
         if ($robots === '') {
-            $robots = !empty($page['noindex']) ? 'noindex,follow' : 'index,follow';
+            // A shared draft is noindex only because of the link, not by the author's choice.
+            $robots = !empty($page['noindex']) && trim((string) ($meta['share_token'] ?? '')) === '' ? 'noindex,follow' : 'index,follow';
         }
-        return [
+        $record = [
             'id' => $id,
             'page_id' => $id,
             'title' => (string) ($page['title'] ?? ''),
@@ -158,6 +159,12 @@ final class CmsPosts
             'tags' => CmsStore::stringList((string) ($meta['tags'] ?? '')),
             'series' => (string) ($meta['series'] ?? ''),
             'pinned' => !empty($meta['pinned']),
+            'coauthors' => CmsStore::stringList((string) ($meta['coauthors'] ?? '')),
+            'priority' => (string) ($meta['priority'] ?? ''),
+            'password' => (string) ($meta['password'] ?? ''),
+            'private' => (string) ($meta['password'] ?? '') !== '',
+            'share_token' => (string) ($meta['share_token'] ?? ''),
+            'translation_group' => (int) ($page['translation_group'] ?? 0),
             'post_type' => in_array((string) ($meta['type'] ?? ''), ['link', 'note'], true) ? (string) $meta['type'] : 'article',
             'link_url' => (string) ($meta['link'] ?? ''),
             'status' => $status,
@@ -180,6 +187,12 @@ final class CmsPosts
             'slug_locked' => !empty($page['slug_locked']),
             'redirect_id' => (int) ($meta['redirect_id'] ?? 0),
         ];
+        if ($record['private']) {
+            // Search text and previews must not carry what the password protects.
+            $record['body_text'] = '';
+            $record['robots'] = 'noindex,nofollow';
+        }
+        return $record;
     }
 
     private function body(int $id): string
@@ -255,7 +268,12 @@ final class CmsPosts
         $scheduled = $status === 'published' && CmsPublish::isScheduled($record);
         $stamp = CmsPublish::timestamp($record['published_at'] ?? null);
         $title = (string) ($record['title'] ?? '');
-        return [
+        $private = trim((string) ($record['password'] ?? '')) !== '';
+        $shared = trim((string) ($record['share_token'] ?? '')) !== '';
+        if ($private || $shared) {
+            $robots = 'noindex,nofollow';
+        }
+        $out = [
             'kind' => self::KIND,
             'title' => $title,
             'slug' => $slug,
@@ -279,6 +297,10 @@ final class CmsPosts
                 'tags' => implode(', ', CmsStore::stringList($record['tags'] ?? [])) ?: null,
                 'series' => (string) ($record['series'] ?? '') ?: null,
                 'pinned' => !empty($record['pinned']) ? true : null,
+                'coauthors' => implode(', ', CmsStore::stringList($record['coauthors'] ?? [])) ?: null,
+                'priority' => (string) ($record['priority'] ?? '') ?: null,
+                'password' => trim((string) ($record['password'] ?? '')) ?: null,
+                'share_token' => trim((string) ($record['share_token'] ?? '')) ?: null,
                 'type' => in_array((string) ($record['post_type'] ?? ''), ['link', 'note'], true) ? (string) $record['post_type'] : null,
                 'link' => (string) ($record['link_url'] ?? '') ?: null,
                 'robots' => $robots === 'index,follow' ? null : $robots,
@@ -287,6 +309,30 @@ final class CmsPosts
                 'legacy_id' => (int) ($record['legacy_id'] ?? 0) > 0 ? (int) $record['legacy_id'] : null,
             ],
         ];
+        // Sneeze stops the request on an unknown language, so only known ones are sent.
+        $codes = $this->languageCodes();
+        $lang = trim((string) ($record['lang'] ?? ''));
+        if ($lang !== '' && in_array($lang, $codes, true)) {
+            $out['lang'] = $lang;
+            if (array_key_exists('translation_of', $record) && $record['translation_of'] !== null && (int) $record['translation_of'] !== (int) ($previous['id'] ?? 0)) {
+                $out['translation_of'] = (int) $record['translation_of'];
+            }
+        }
+        return $out;
+    }
+
+    /** @return list<string> the site's language codes, none on a single-language site */
+    public function languageCodes(): array
+    {
+        try {
+            $languages = $this->api->languages();
+        } catch (Throwable) {
+            return [];
+        }
+        if (empty($languages['enabled'])) {
+            return [];
+        }
+        return array_values(array_map(static fn(array $item): string => (string) $item['code'], (array) ($languages['items'] ?? [])));
     }
 
     /** An address no other page has, adding -2, -3 and so on. */

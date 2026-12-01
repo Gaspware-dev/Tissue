@@ -421,6 +421,91 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
+  // ------------------------------------------------- language, draft link, import and export
+  const fillLanguages = (post) => {
+    const langs = me.languages || [];
+    const field = $('#cms-lang-field');
+    const tr = $('#cms-translation-field');
+    field.hidden = langs.length < 2;
+    tr.hidden = langs.length < 2;
+    if (langs.length < 2) return;
+    $('#cms-post-lang').innerHTML = '<option value="">Default</option>' + langs.map((item) => `<option value="${escapeHtml(item.code)}">${escapeHtml(item.label)}</option>`).join('');
+    $('#cms-post-lang').value = post.lang || '';
+    const others = posts.filter((item) => Number(item.id) !== Number(post.id || 0));
+    $('#cms-post-translation').innerHTML = '<option value="">Not a translation</option>' + others
+      .map((item) => `<option value="${item.id}">${escapeHtml(item.title)}${item.lang ? ` (${escapeHtml(item.lang)})` : ''}</option>`).join('');
+    const mate = others.find((item) => post.translation_group && Number(item.translation_group) === Number(post.translation_group));
+    $('#cms-post-translation').value = mate ? String(mate.id) : '';
+  };
+  const renderShare = (post) => {
+    const canShare = !!post.id && !(post.status === 'published' && !post.scheduled);
+    $('#cms-share-field').hidden = !canShare;
+    const url = post.share_url || '';
+    $('#cms-share-toggle').textContent = url ? 'Turn the link off' : 'Share a link';
+    $('#cms-share-url').hidden = !url;
+    $('#cms-share-url').value = url ? new URL(url, window.location.origin).href : '';
+  };
+  $('#cms-share-toggle')?.addEventListener('click', async () => {
+    const id = Number($('#cms-post-id').value || 0);
+    if (!id) return;
+    const turnOn = $('#cms-share-url').hidden;
+    try {
+      const data = await call('posts/share', { method: 'POST', body: JSON.stringify({ id, on: turnOn }) });
+      current = data.post || current;
+      renderShare(data.post || {});
+      note(turnOn ? 'The draft is shared at the link below' : 'The draft link is off');
+    } catch (error) {
+      note(error.message || 'Could not change the link', true);
+    }
+  });
+  $('#cms-share-url')?.addEventListener('focus', (event) => event.target.select());
+
+  const download = (name, mime, data) => {
+    const blob = new Blob([data], { type: mime });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  const exportAs = async (format) => {
+    try {
+      const data = await call(`posts/export?format=${format}`);
+      if (data.base64) {
+        const bytes = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0));
+        download(data.filename, data.mime, bytes);
+      } else {
+        download(data.filename, data.mime, data.text);
+      }
+    } catch (error) {
+      note(error.message || 'Export failed', true);
+    }
+  };
+  $('#cms-export-json')?.addEventListener('click', () => exportAs('json'));
+  $('#cms-export-markdown')?.addEventListener('click', () => exportAs('markdown'));
+  $('#cms-import-run')?.addEventListener('click', async () => {
+    const files = Array.from($('#cms-import-file').files || []);
+    if (!files.length) {
+      note('Choose a file to import first', true);
+      return;
+    }
+    const format = $('#cms-import-format').value;
+    const payload = format === 'markdown'
+      ? { format, documents: await Promise.all(files.map(async (file) => ({ name: file.name, text: await file.text() }))) }
+      : { format, content: await files[0].text() };
+    try {
+      const data = await call('posts/import', { method: 'POST', body: JSON.stringify(payload) });
+      $('#cms-import-file').value = '';
+      await loadPosts();
+      const extra = [data.skipped ? `${data.skipped} skipped` : '', data.redirects ? `${data.redirects} redirects` : '', ...(data.warnings || []).slice(0, 2)].filter(Boolean).join(', ');
+      note(`Imported ${data.created} ${data.created === 1 ? 'post' : 'posts'}${extra ? ` (${extra})` : ''}`);
+    } catch (error) {
+      note(error.message || 'Import failed', true);
+    }
+  });
+
   // ------------------------------------------------- duplicate, templates, snippets, calendar
   let snippets = [];
   const duplicatePost = async (id) => {
@@ -633,6 +718,11 @@ function wireWorkspace(sneeze, root, editors) {
       tags: $('#cms-post-tags').value,
       series: $('#cms-post-series').value,
       pinned: $('#cms-post-pinned').checked,
+      coauthors: $('#cms-post-coauthors').value,
+      lang: $('#cms-post-lang').value,
+      translation_of: Number($('#cms-post-translation').value || 0),
+      priority: $('#cms-post-priority').value,
+      password: $('#cms-post-password').value,
       post_type: $('#cms-post-type').value,
       link_url: $('#cms-post-link').value,
       published_at: $('#cms-post-published-at').value || null,
@@ -661,6 +751,11 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-post-tags').value = (post.tags || []).join(', ');
     $('#cms-post-series').value = post.series || '';
     $('#cms-post-pinned').checked = !!post.pinned;
+    $('#cms-post-coauthors').value = (post.coauthors || []).join(', ');
+    $('#cms-post-priority').value = post.priority || '';
+    $('#cms-post-password').value = post.password || '';
+    fillLanguages(post);
+    renderShare(post);
     $('#cms-post-type').value = post.post_type || 'article';
     $('#cms-post-link').value = post.link_url || '';
     $('#cms-post-published-at').value = toLocalInput(post.published_at);

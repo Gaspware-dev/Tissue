@@ -11,6 +11,7 @@ require_once __DIR__ . '/src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/src/CmsScan.php';
 require_once __DIR__ . '/src/CmsBlocks.php';
 require_once __DIR__ . '/src/CmsContent.php';
+require_once __DIR__ . '/src/CmsImport.php';
 require_once __DIR__ . '/src/CmsPosts.php';
 require_once __DIR__ . '/src/CmsMigrate.php';
 
@@ -396,6 +397,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         if ($post['redirect_id'] > 0) {
             $this->clearRedirect($api, $post);
         }
+        if ($post['share_token'] !== '') {
+            // The preview address goes away with the draft; the post is public now.
+            $meta['share_token'] = null;
+            $data['noindex'] = $post['private'] || str_contains((string) $post['robots'], 'noindex');
+        }
         if ($data === [] && $meta === []) {
             return;
         }
@@ -441,7 +447,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                     }
                     continue;
                 }
-                if ($onSite) {
+                if ($onSite && $post['share_token'] === '') {
                     $store->pages()->unpublish($id);
                 }
                 // Publishing clears a page's schedule, so a post waiting for its date gets it back.
@@ -527,9 +533,22 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function withoutHiddenPosts(PluginApi $api, array $entries): array
     {
         $hidden = [];
+        $priority = [];
         foreach ((new CmsStore($api))->posts() as $post) {
             if ($post['status'] !== 'published' || CmsPublish::isScheduled($post) || !empty($post['private'])) {
                 $hidden[] = $api->pagePath($post['page_slug']);
+            } elseif ($post['priority'] !== '') {
+                $priority[$api->pagePath($post['page_slug'])] = (float) $post['priority'];
+            }
+        }
+        if ($priority !== []) {
+            foreach ($entries as $i => $entry) {
+                $loc = is_array($entry) ? (string) ($entry['loc'] ?? '') : '';
+                foreach ($priority as $path => $value) {
+                    if ($path !== '' && str_ends_with($loc, $path)) {
+                        $entries[$i]['priority'] = $value;
+                    }
+                }
             }
         }
         if ($hidden === []) {
@@ -809,6 +828,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function termHref(PluginApi $api, array $options): callable
     {
         return function (string $kind, string $name) use ($api, $options): string {
+            if ($kind === 'author' && empty($options['author_pages'])) {
+                return '';
+            }
             if ($options['taxonomy_pages']) {
                 return $api->publicPath(CmsPublish::termPath($kind, $name));
             }
@@ -1176,6 +1198,104 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return ['post' => $this->forEditor($api, $saved)];
         });
 
+        // A draft can be shared by an address nobody can guess. The page is published at that
+        // address (noindex, kept out of lists and the sitemap) until the link is turned off.
+        $api->route('POST', 'posts/share', function (array $body) use ($api): array {
+            $store = new CmsStore($api);
+            $post = $this->findById($store->posts(), (int) ($body['id'] ?? 0));
+            if ($post === null) {
+                return $this->fail('Post not found');
+            }
+            if ($post['status'] === 'published' && !CmsPublish::isScheduled($post)) {
+                return $this->fail('A live post is already public');
+            }
+            $id = (int) $post['id'];
+            $on = !empty($body['on']) && $body['on'] !== 'false';
+            $this->syncing = true;
+            try {
+                if ($on) {
+                    $token = $post['share_token'] !== '' ? $post['share_token'] : bin2hex(random_bytes(10));
+                    $slug = $store->pages()->freeSlug(CmsPublish::POSTS_PREFIX . 'preview-' . $token, $id);
+                    $api->updatePage($id, ['slug' => $slug, 'noindex' => true, 'meta' => ['share_token' => $token, 'robots' => $post['robots'] === 'index,follow' ? null : $post['robots']]]);
+                    $this->resetCaches();
+                    $api->publish($id);
+                } else {
+                    if ($post['page_status'] === 'published') {
+                        $store->pages()->unpublish($id);
+                    }
+                    $draft = CmsPublish::POSTS_PREFIX . 'draft-' . CmsStore::slugify((string) $post['slug'], (string) $post['title']);
+                    $api->updatePage($id, ['slug' => $store->pages()->freeSlug($draft, $id), 'noindex' => str_contains((string) $post['robots'], 'noindex'), 'meta' => ['share_token' => null]]);
+                }
+            } catch (Throwable $e) {
+                return $this->fail($e->getMessage());
+            } finally {
+                $this->syncing = false;
+            }
+            $this->resetCaches();
+            $saved = $store->pages()->find($id);
+            $api->audit('post_updated', (string) $post['title'], [
+                'label' => ($on ? 'Shared a draft link for post “' : 'Turned off the draft link for post “') . $post['title'] . '”',
+                'post_id' => $id,
+            ]);
+            return ['post' => $this->forEditor($api, $saved ?? $post), 'share_url' => $on && $saved ? $api->publicPath((string) $saved['page_slug'] . '.html') : ''];
+        });
+
+        // Export every post as JSON, or as Markdown files with front matter in a zip.
+        $api->route('GET', 'posts/export', function (array $body, array $query) use ($api): array {
+            unset($body);
+            $posts = (new CmsStore($api))->posts();
+            usort($posts, static fn(array $a, array $b): int => strcmp((string) $a['published_at'], (string) $b['published_at']));
+            $format = ($query['format'] ?? 'json') === 'markdown' ? 'markdown' : 'json';
+            $stamp = date('Y-m-d');
+            if ($format === 'json') {
+                $rows = [];
+                foreach ($posts as $post) {
+                    $rows[] = $this->exportRow($api, $post);
+                }
+                return ['filename' => 'posts-' . $stamp . '.json', 'mime' => 'application/json', 'text' => json_encode(['posts' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)];
+            }
+            $files = [];
+            foreach ($posts as $post) {
+                $row = $this->exportRow($api, $post);
+                $front = ['title' => $row['title'], 'slug' => $row['slug'], 'date' => $row['published_at'], 'draft' => $row['status'] === 'draft' ? 'true' : '', 'excerpt' => $row['excerpt'],
+                    'author' => $row['author_name'], 'image' => $row['featured_image'], 'tags' => $row['tags'], 'categories' => $row['categories']];
+                $lines = ['---'];
+                foreach ($front as $key => $value) {
+                    if (is_array($value)) {
+                        if ($value !== []) {
+                            $lines[] = $key . ': [' . implode(', ', array_map(fn(string $v): string => json_encode($v, JSON_UNESCAPED_UNICODE), $value)) . ']';
+                        }
+                    } elseif ($value !== '' && $value !== null) {
+                        $lines[] = $key . ': ' . json_encode((string) $value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                    }
+                }
+                $lines[] = '---';
+                $name = substr((string) ($row['published_at'] ?: $stamp), 0, 10) . '-' . ($row['slug'] ?: 'post-' . $post['id']) . '.md';
+                $files[$name] = implode("\n", $lines) . "\n\n" . CmsContent::toMarkdown((string) $post['body_html']);
+            }
+            if (!class_exists(ZipArchive::class)) {
+                return $this->fail('The zip extension is not available; export as JSON instead');
+            }
+            $tmp = tempnam(sys_get_temp_dir(), 'cmsx');
+            $zip = new ZipArchive();
+            if ($tmp === false || $zip->open($tmp, ZipArchive::OVERWRITE) !== true) {
+                return $this->fail('Could not build the export');
+            }
+            foreach ($files as $name => $text) {
+                $zip->addFromString($name, $text);
+            }
+            $zip->close();
+            $data = (string) file_get_contents($tmp);
+            @unlink($tmp);
+            return ['filename' => 'posts-' . $stamp . '.zip', 'mime' => 'application/zip', 'base64' => base64_encode($data)];
+        });
+
+        // Import from WordPress (WXR), Markdown files or this plugin's JSON. Posts keep their
+        // dates; published ones go live and their old addresses redirect to the new ones.
+        $api->route('POST', 'posts/import', function (array $body) use ($api): array {
+            return $this->importPosts($api, new CmsStore($api), $body);
+        });
+
         // Snippets are pieces of text to insert; templates are starting points for new posts.
         $api->route('GET', 'posts/snippets', function () use ($api): array {
             return ['snippets' => $this->snippets($api)];
@@ -1384,6 +1504,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'build' => $this->build(),
                 'posts_url' => $api->publicPath(CmsPublish::INDEX_PATH),
                 'extended' => self::extended($api),
+                'languages' => (array) ($api->languages()['items'] ?? []),
             ];
         });
 
@@ -1435,6 +1556,191 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         return $out;
     }
 
+    /**
+     * The same post in other languages, from the page translation group.
+     *
+     * @param list<array<string, mixed>> $listed
+     * @return list<array{lang: string, title: string, href: string}>
+     */
+    private function translationsOf(PluginApi $api, array $post, array $listed): array
+    {
+        $group = (int) ($post['translation_group'] ?? 0);
+        if ($group < 1) {
+            return [];
+        }
+        $out = [];
+        foreach ($listed as $other) {
+            if ((int) ($other['id'] ?? 0) !== (int) ($post['id'] ?? 0) && (int) ($other['translation_group'] ?? 0) === $group) {
+                $out[] = ['lang' => (string) $other['lang'], 'title' => (string) $other['title'], 'href' => $api->publicPath(CmsPublish::postPath($other))];
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string, mixed> */
+    private function exportRow(PluginApi $api, array $post): array
+    {
+        return [
+            'title' => (string) $post['title'],
+            'slug' => (string) $post['slug'],
+            'status' => (string) $post['status'],
+            'published_at' => (string) ($post['published_at'] ?? ''),
+            'excerpt' => (string) $post['excerpt'],
+            'featured_image' => (string) $post['featured_image'],
+            'author_name' => (string) $post['author_name'],
+            'coauthors' => $post['coauthors'],
+            'tags' => $post['tags'],
+            'categories' => $post['categories'],
+            'series' => (string) $post['series'],
+            'lang' => (string) $post['lang'],
+            'address' => !empty($post['file']) ? $api->publicPath(CmsPublish::postPath($post)) : '',
+            'body_html' => (string) $post['body_html'],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $body format (wxr|markdown|json) and content or documents
+     * @return array<string, mixed>
+     */
+    private function importPosts(PluginApi $api, CmsStore $store, array $body): array
+    {
+        $format = (string) ($body['format'] ?? '');
+        $items = [];
+        if ($format === 'wxr') {
+            $items = CmsImport::wxr((string) ($body['content'] ?? ''));
+        } elseif ($format === 'json') {
+            $items = CmsImport::json((string) ($body['content'] ?? ''));
+        } elseif ($format === 'markdown') {
+            foreach ((array) ($body['documents'] ?? []) as $doc) {
+                $name = is_array($doc) ? (string) ($doc['name'] ?? '') : '';
+                $text = is_array($doc) ? (string) ($doc['text'] ?? '') : (string) $doc;
+                $fallback = ucfirst(trim((string) preg_replace('/[-_]+/', ' ', (string) preg_replace('/^\d{4}-\d{2}-\d{2}-|\.(md|markdown)$/i', '', basename($name)))));
+                $item = CmsImport::markdown($text, $fallback);
+                if ($item !== null) {
+                    $items[] = $item;
+                }
+            }
+        } else {
+            return $this->fail('Choose WordPress, Markdown or JSON');
+        }
+        if ($items === []) {
+            return $this->fail('No posts found in that file');
+        }
+        $items = array_slice($items, 0, 500);
+
+        $posts = $store->posts();
+        $taken = [];
+        foreach ([...$posts, ...$store->trash()] as $post) {
+            $taken[(string) $post['slug']] = true;
+        }
+        $created = [];
+        $skipped = 0;
+        foreach ($items as $item) {
+            $title = trim((string) $item['title']);
+            $slug = CmsStore::slugify((string) $item['slug'], $title);
+            $base = $slug;
+            for ($n = 2; isset($taken[$slug]); $n++) {
+                $slug = $base . '-' . $n;
+            }
+            $form = [
+                'title' => $title,
+                'slug' => $slug,
+                'status' => $item['status'],
+                'published_at' => $item['published_at'] !== '' ? $item['published_at'] : null,
+                'excerpt' => $item['excerpt'],
+                'featured_image' => $item['featured_image'],
+                'author_name' => $item['author_name'],
+                'categories' => $item['categories'],
+                'tags' => $item['tags'],
+                'lang' => $item['lang'],
+            ];
+            if ($item['body_html'] !== '') {
+                $form['body_html'] = $item['body_html'];
+            } else {
+                $form['body_html'] = CmsMarkdown::toHtml((string) $item['body_markdown']);
+            }
+            $record = $this->buildRecord($api, $store, [], $form, false);
+            if (isset($record['error'])) {
+                $skipped++;
+                continue;
+            }
+            // Written dates stay as they were; a post that is already live must not look new.
+            if ($item['status'] === 'published' && $item['published_at'] === '') {
+                $record['published_at'] = date('Y-m-d H:i:s');
+            }
+            try {
+                $saved = $store->pages()->save($record, null);
+            } catch (Throwable $e) {
+                $skipped++;
+                continue;
+            }
+            $taken[$slug] = true;
+            $created[(int) $saved['id']] = (array) $item['redirect_from'];
+        }
+        $this->resetCaches();
+        $this->syncPublication($api);
+        $redirects = 0;
+        $warnings = [];
+        foreach ($created as $id => $from) {
+            $post = $store->pages()->find((int) $id);
+            if ($post === null || empty($post['file'])) {
+                continue;
+            }
+            foreach ($from as $old) {
+                try {
+                    $api->redirect($old, '/' . CmsPublish::postPath($post), 301);
+                    $redirects++;
+                } catch (Throwable $e) {
+                    $warnings[] = 'No redirect from ' . $old . ': ' . $e->getMessage();
+                }
+            }
+        }
+        $store->pages()->reset();
+        $api->audit('posts_imported', count($created) . ' posts', [
+            'label' => 'Imported ' . count($created) . ' ' . (count($created) === 1 ? 'post' : 'posts') . ' from ' . $format,
+            'posts' => count($created),
+            'redirects' => $redirects,
+        ]);
+        return ['created' => count($created), 'skipped' => $skipped, 'redirects' => $redirects, 'warnings' => array_slice(array_merge($this->warnings, $warnings), 0, 20)];
+    }
+
+    /**
+     * The post to link as the same text in another language, or null to leave links alone.
+     * Sneeze refuses two versions in one language by ending the request, so check first.
+     *
+     * @param list<array<string, mixed>> $posts
+     */
+    private function validTranslation(array $posts, int $id, string $lang, mixed $other): ?int
+    {
+        if ($other === null || $other === '' || (int) $other < 1 || $lang === '') {
+            return null;
+        }
+        $target = $this->findById($posts, (int) $other);
+        if ($target === null || (int) $target['id'] === $id || (string) $target['lang'] === $lang) {
+            return null;
+        }
+        foreach ($posts as $post) {
+            if ((int) $post['id'] !== $id && (int) $target['translation_group'] > 0 && (int) $post['translation_group'] === (int) $target['translation_group'] && (string) $post['lang'] === $lang) {
+                return null;
+            }
+        }
+        return (int) $other;
+    }
+
+    private function cleanPriority(mixed $value): string
+    {
+        if (!is_numeric($value) || (float) $value < 0 || (float) $value > 1) {
+            return '';
+        }
+        return number_format((float) $value, 1, '.', '');
+    }
+
+    private function cleanLang(string $code): string
+    {
+        $code = strtolower(trim($code));
+        return preg_match('/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/', $code) === 1 ? $code : '';
+    }
+
     private function cleanLink(string $url): string
     {
         $url = trim($url);
@@ -1448,15 +1754,20 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      * @param array<string, mixed> $options
      * @return array{html: string, toc: list<array<string, mixed>>}
      */
-    private function decorateBody(string $html, array $options): array
+    private function decorateBody(string $html, array $options, array $post = []): array
     {
-        return CmsContent::render($html, [
+        $out = CmsContent::render($html, [
             'anchors' => !empty($options['post_anchors']),
             'toc' => (string) ($options['post_toc'] ?? 'off'),
             'toc_label' => (string) ($options['toc_label'] ?? 'Contents'),
             'toc_min' => (int) ($options['toc_min'] ?? 3),
             'progress' => !empty($options['post_progress']),
         ]);
+        if (trim((string) ($post['password'] ?? '')) !== '') {
+            $out['html'] = CmsContent::protect($out['html'], (string) $post['password']);
+            $out['toc'] = [];
+        }
+        return $out;
     }
 
     private function forEditor(PluginApi $api, array $post): array
@@ -1467,6 +1778,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $media = $this->mediaFor($api, (string) ($post['featured_image'] ?? ''));
         $post['featured_preview'] = (string) ($media['url'] ?? '');
         $post['address'] = !empty($post['file']) ? $api->publicPath(CmsPublish::postPath($post)) : '';
+        $post['share_url'] = $post['share_token'] !== '' ? $api->publicPath((string) $post['page_slug'] . '.html') : '';
         return $post;
     }
 
@@ -1589,6 +1901,12 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'pinned' => !empty($body['pinned']) && $body['pinned'] !== 'false',
             'post_type' => in_array((string) ($body['post_type'] ?? ''), ['link', 'note'], true) ? (string) $body['post_type'] : 'article',
             'link_url' => $this->cleanLink((string) ($body['link_url'] ?? '')),
+            'coauthors' => CmsStore::stringList($body['coauthors'] ?? []),
+            'priority' => $this->cleanPriority($body['priority'] ?? ''),
+            'password' => mb_substr(trim((string) ($body['password'] ?? '')), 0, 200),
+            'share_token' => (string) ($previous['share_token'] ?? ''),
+            'lang' => $this->cleanLang((string) ($body['lang'] ?? ($previous['lang'] ?? ''))),
+            'translation_of' => $this->validTranslation($posts, $id, $this->cleanLang((string) ($body['lang'] ?? ($previous['lang'] ?? ''))), $body['translation_of'] ?? null),
             'status' => $status,
             'published_at' => $publishedAt === '' ? null : $publishedAt,
             'seo_title' => trim((string) ($body['seo_title'] ?? '')) ?: $title,
@@ -2209,7 +2527,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
         // A page and a feed for each tag and category.
         if ($this->design($api)['taxonomy_pages']) {
-            foreach (CmsPublish::TERM_KINDS as $kind) {
+            foreach (CmsPublish::termKinds($this->design($api)) as $kind) {
                 foreach (CmsPublish::terms($listed, $kind) as $name) {
                     $matching = CmsPublish::withTerm($listed, $kind, $name);
                     $write(CmsPublish::termPath($kind, $name), $api->compileDocument([
@@ -2537,7 +2855,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 } catch (Throwable) {
                     // Keep the stored body.
                 }
-                $decorated = $this->decorateBody((string) $value['post']['body'], $options);
+                $decorated = $this->decorateBody((string) $value['post']['body'], $options, $post);
                 $value['post']['body'] = $decorated['html'];
                 $value['post']['toc'] = $decorated['toc'];
                 $value['post']['has_toc'] = $decorated['toc'] !== [];
@@ -2549,7 +2867,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         }
 
         $term = null;
-        if (preg_match('#^posts/(tag|category)/([^/]+)$#', $slug, $m)) {
+        if (preg_match('#^posts/(tag|category|author)/([^/]+)$#', $slug, $m)) {
             foreach (CmsPublish::terms($listed, $m[1]) as $name) {
                 if (CmsPublish::termSlug($name) === $m[2]) {
                     $term = ['kind' => $m[1], 'name' => $name];
@@ -2577,6 +2895,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'name' => $term['name'] ?? '',
                 'heading' => $heading,
                 'tag' => ($term['kind'] ?? '') === 'tag' ? $term['name'] : '',
+                'author' => ($term['kind'] ?? '') === 'author' ? $term['name'] : '',
                 'category' => ($term['kind'] ?? '') === 'category' ? $term['name'] : '',
                 'json' => $json,
                 'feed' => $api->publicPath($term === null ? 'feed.xml' : CmsPublish::termFeedPath($term['kind'], $term['name'])),
@@ -2612,8 +2931,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      */
     private function templatePost(PluginApi $api, array $post, array $listed, array $options): array
     {
+        $post['translations'] = $this->translationsOf($api, $post, $listed);
         $out = CmsPublish::templatePost($post, $api->publicPath(CmsPublish::postPath($post)), $options, $this->termHref($api, $options));
-        $decorated = $this->decorateBody((string) $out['body'], $options);
+        $decorated = $this->decorateBody((string) $out['body'], $options, $post);
         $out['body'] = $decorated['html'];
         $out['toc'] = $decorated['toc'];
         $out['has_toc'] = $decorated['toc'] !== [];
@@ -2662,7 +2982,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function termHeading(PluginApi $api, string $kind, string $name): string
     {
         $options = $this->design($api);
-        return CmsDesign::termHeading((string) $options[$kind === 'tag' ? 'tag_heading' : 'category_heading'], $name);
+        return CmsDesign::termHeading((string) $options[$kind . '_heading'], $name);
     }
 
     /** @return array<string, mixed> */
@@ -2761,7 +3081,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             ];
         }
         if ($this->design($api)['taxonomy_pages']) {
-            foreach (CmsPublish::TERM_KINDS as $kind) {
+            foreach (CmsPublish::termKinds($this->design($api)) as $kind) {
                 foreach (CmsPublish::terms($listed, $kind) as $name) {
                     $newest = CmsPublish::withTerm($listed, $kind, $name)[0] ?? [];
                     $urls[] = [
@@ -2778,8 +3098,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function postPage(PluginApi $api, array $post): array
     {
         $canonical = trim((string) ($post['canonical_url'] ?? ''));
+        $shared = trim((string) ($post['share_token'] ?? '')) !== '';
         if ($canonical === '') {
-            $canonical = $api->publicPath(CmsPublish::postPath($post));
+            $canonical = $shared ? $api->publicPath((string) $post['page_slug'] . '.html') : $api->publicPath(CmsPublish::postPath($post));
         }
         $og = trim((string) ($post['og_image'] ?? ''));
         if ($og === '') {
@@ -2793,7 +3114,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'slug' => 'posts/' . CmsPublish::postFile($post),
             'seo_title' => $seoTitle,
             'seo_description' => $seoDescription,
-            'robots' => trim((string) ($post['robots'] ?? '')) ?: 'index,follow',
+            'robots' => $shared || !empty($post['private']) ? 'noindex,nofollow' : (trim((string) ($post['robots'] ?? '')) ?: 'index,follow'),
             'canonical' => $canonical,
             'og_image' => $ogAbs,
             'json_ld' => CmsPublish::postJsonLd($post, $canonical, $ogAbs, (string) $api->site()['title']),
@@ -3161,6 +3482,19 @@ HTML;
         <button type="button" class="btn btn--ghost btn--sm" id="cms-bulk-clear">Clear selection</button>
       </div>
       <p class="cms-trash-note" id="cms-trash-note" hidden><span>Posts in the trash are off the site and are deleted for good after 30 days. Restoring one brings it back as a draft.</span> <button type="button" class="btn btn--ghost btn--sm" id="cms-empty-trash">Empty trash</button></p>
+      <details class="cms-io">
+        <summary>Import and export</summary>
+        <div class="cms-io__row">
+          <select id="cms-import-format" aria-label="Import from"><option value="wxr">WordPress export (.xml)</option><option value="markdown">Markdown files (.md)</option><option value="json">JSON from this plugin</option></select>
+          <input type="file" id="cms-import-file" multiple aria-label="Files to import">
+          <button type="button" class="btn btn--primary btn--sm" id="cms-import-run">Import</button>
+        </div>
+        <p class="muted">Posts keep their dates. Published ones go live, and their old addresses redirect to the new ones.</p>
+        <div class="cms-io__row">
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-export-json">Export JSON</button>
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-export-markdown">Export Markdown (zip)</button>
+        </div>
+      </details>
       <div class="cms-calendar" id="cms-calendar" hidden>
         <div class="cms-calendar__bar">
           <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-prev" aria-label="Previous month">←</button>
@@ -3286,6 +3620,19 @@ HTML;
                 <option value="noindex,follow">Hide from search (noindex, follow)</option>
                 <option value="noindex,nofollow">Hide, don’t follow links (noindex, nofollow)</option>
               </select>
+            </div>
+          </details>
+          <details class="cms-side">
+            <summary>Authors, language and visibility</summary>
+            <div class="contact-form__field"><label for="cms-post-coauthors">Co-authors</label><input type="text" id="cms-post-coauthors" placeholder="Name, Name"><small class="muted">Listed after the author. Each gets an author page when author pages are on in Post design.</small></div>
+            <div class="contact-form__field" id="cms-lang-field" hidden><label for="cms-post-lang">Language</label><select id="cms-post-lang"></select></div>
+            <div class="contact-form__field" id="cms-translation-field" hidden><label for="cms-post-translation">Translation of</label><select id="cms-post-translation"></select><small class="muted">Links this post to the same text in another language.</small></div>
+            <div class="contact-form__field"><label for="cms-post-priority">Sitemap priority</label><input type="number" id="cms-post-priority" min="0" max="1" step="0.1" placeholder="Default"><small class="muted">0 to 1. Leave empty for the default.</small></div>
+            <div class="contact-form__field"><label for="cms-post-password">Password</label><input type="text" id="cms-post-password" autocomplete="off" placeholder="None"><small class="muted">The text is encrypted on the page and opens with the password in the visitor’s browser (https only). The post stays out of search, the feed and the sitemap. Anyone who can edit posts can read the password.</small></div>
+            <div class="contact-form__field" id="cms-share-field"><label>Draft link</label>
+              <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-share-toggle">Share a link</button></p>
+              <small class="muted" id="cms-share-note">Publishes the draft at an address nobody can guess, hidden from search and the lists, until you turn it off.</small>
+              <input type="text" id="cms-share-url" readonly hidden aria-label="Draft link">
             </div>
           </details>
           <details class="cms-side">

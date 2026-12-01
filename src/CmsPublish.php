@@ -332,13 +332,19 @@ HTML;
             'excerpt' => trim((string) ($post['excerpt'] ?? '')),
             'body' => (string) ($post['body_html'] ?? ''),
             'image' => trim((string) ($post['featured_image'] ?? '')),
-            'author' => trim((string) ($post['author_name'] ?? '')),
+            'author' => implode(', ', self::authorsOf($post)),
             'author_url' => trim((string) ($post['author_url'] ?? '')),
             'categories' => $categories,
             'tags' => $tags,
             'category_links' => $links('category', $categories),
             'tag_links' => $links('tag', $tags),
             'has_terms' => $tags !== [] || $categories !== [],
+            'authors' => self::authorsOf($post),
+            'lang' => (string) ($post['lang'] ?? ''),
+            'translations' => is_array($post['translations'] ?? null) ? $post['translations'] : [],
+            'has_translations' => !empty($post['translations']),
+            'author_links' => $links('author', self::authorsOf($post)),
+            'has_coauthors' => count(self::authorsOf($post)) > 1,
             'published_at' => $published,
             'date' => CmsDesign::formatDate($published, (string) $options['date_format'], (bool) $options['date_show_time']),
             'datetime' => self::isoDate($published),
@@ -579,8 +585,30 @@ HTML;
         return array_slice($out, 0, max(0, $limit));
     }
 
-    /** Tag and category kinds, each with its own folder under posts/. */
-    public const TERM_KINDS = ['tag', 'category'];
+    /** Tag, category and author kinds, each with its own folder under posts/. */
+    public const TERM_KINDS = ['tag', 'category', 'author'];
+
+    /** The kinds that get pages: authors only when the option is on. */
+    public static function termKinds(array $options): array
+    {
+        return empty($options['author_pages']) ? ['tag', 'category'] : self::TERM_KINDS;
+    }
+
+    /** The post field a term kind reads. */
+    public static function termField(string $kind): string
+    {
+        return ['tag' => 'tags', 'category' => 'categories', 'author' => 'authors'][$kind] ?? 'tags';
+    }
+
+    /**
+     * Author and co-authors, once each.
+     *
+     * @return list<string>
+     */
+    public static function authorsOf(array $post): array
+    {
+        return self::labels(array_merge([(string) ($post['author_name'] ?? '')], CmsStore::stringList($post['coauthors'] ?? [])));
+    }
 
     /**
      * Tag or category names used by the posts, in first-seen spelling, one per URL.
@@ -590,10 +618,10 @@ HTML;
      */
     public static function terms(array $posts, string $kind): array
     {
-        $field = $kind === 'tag' ? 'tags' : 'categories';
+        $field = self::termField($kind);
         $out = [];
         foreach ($posts as $post) {
-            foreach (self::labels($post[$field] ?? []) as $name) {
+            foreach (self::termValues($post, $kind) as $name) {
                 $slug = self::termSlug($name);
                 if (!isset($out[$slug])) {
                     $out[$slug] = $name;
@@ -611,11 +639,10 @@ HTML;
      */
     public static function withTerm(array $posts, string $kind, string $name): array
     {
-        $field = $kind === 'tag' ? 'tags' : 'categories';
         $slug = self::termSlug($name);
         $out = [];
         foreach ($posts as $post) {
-            foreach (self::labels($post[$field] ?? []) as $label) {
+            foreach (self::termValues($post, $kind) as $label) {
                 if (self::termSlug($label) === $slug) {
                     $out[] = $post;
                     break;
@@ -623,6 +650,12 @@ HTML;
             }
         }
         return $out;
+    }
+
+    /** @return list<string> */
+    private static function termValues(array $post, string $kind): array
+    {
+        return $kind === 'author' ? self::authorsOf($post) : self::labels($post[self::termField($kind)] ?? []);
     }
 
     public static function termSlug(string $name): string
@@ -652,7 +685,7 @@ HTML;
      */
     public static function isRetirable(string $path): bool
     {
-        if (preg_match('#^posts/(tag|category)/[^/]+\.(html|xml)$#', $path)) {
+        if (preg_match('#^posts/(tag|category|author)/[^/]+\.(html|xml)$#', $path)) {
             return true;
         }
         return (bool) preg_match('#^posts/[^/]+\.html$#', $path) && $path !== 'posts/index.html';

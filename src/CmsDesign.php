@@ -65,6 +65,8 @@ class CmsDesign
             ['key' => 'list_more_label', 'kind' => 'posts', 'label' => 'Show more button text', 'type' => 'text', 'default' => 'Show more'],
             ['key' => 'list_empty_label', 'kind' => 'posts', 'label' => 'Text when nothing is found', 'type' => 'text', 'default' => 'No posts found.'],
             ['key' => 'taxonomy_pages', 'kind' => 'posts', 'label' => 'A page and feed for each tag and category', 'type' => 'checkbox', 'default' => true, 'help' => 'Written to posts/tag/… and posts/category/…. Tags on post pages link to them.'],
+            ['key' => 'author_pages', 'kind' => 'posts', 'label' => 'A page and feed for each author', 'type' => 'checkbox', 'default' => false, 'help' => 'Written to posts/author/…. Authors and co-authors link to them. Needs the tag and category pages option.'],
+            ['key' => 'author_heading', 'kind' => 'posts', 'label' => 'Author page heading', 'type' => 'text', 'default' => 'Posts by {name}', 'help' => '{name} is replaced with the author.'],
             ['key' => 'tag_heading', 'kind' => 'posts', 'label' => 'Tag page heading', 'type' => 'text', 'default' => 'Posts tagged “{name}”', 'help' => '{name} is replaced with the tag.'],
             ['key' => 'category_heading', 'kind' => 'posts', 'label' => 'Category page heading', 'type' => 'text', 'default' => '{name}', 'help' => '{name} is replaced with the category.'],
 

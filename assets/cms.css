@@ -422,3 +422,5 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-checklist li{padding:.1rem 0}
 .cms-checklist .is-ok{color:#15803d}.cms-checklist .is-bad{color:#b45309}
 .cms-md-tools #cms-snippet-name{width:9rem}
+.cms-io{margin:.5rem 0}.cms-io__row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0}
+#cms-share-url{width:100%}
