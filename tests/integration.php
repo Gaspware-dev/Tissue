@@ -299,6 +299,110 @@ ok(count($api->option('posts')) === 5, 'Quill test post removed');
 $build = (new ReflectionMethod(CmsPlugin::class, 'build'))->invoke(new CmsPlugin());
 ok(preg_match('/^\d+\.\d+\.\d+-\d+$/', $build) === 1, 'studio script build id: ' . $build);
 
+// The additions to Plugin API 5: page fields, dynamic blocks, rebuildPages, renderFeed, head.tags,
+// the posts/ prefix, audit details, and media focal points. Older API 5 hosts skip this part.
+if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
+    $c = $api->contributions();
+    $keys = array_column($c['page_fields'], 'key');
+    ok(array_values(array_intersect(['list_as_post', 'author', 'post_date', 'category', 'tags', 'image'], $keys)) === ['list_as_post', 'author', 'post_date', 'category', 'tags', 'image'], 'page fields declared: ' . implode(',', $keys));
+    ok(count($c['page_settings_panels']) === 1 && str_contains((string) $c['page_settings_panels'][0]['html'], 'cms-page-panel'), 'page settings panel registered');
+    ok((PageRepository::reservedPrefixes()['posts/'] ?? '') === 'cms', 'posts/ is reserved for the CMS');
+
+    // A Sneeze page listed on posts.html with its post fields.
+    $listedPage = PageRepository::create(['title' => 'Launch notes', 'slug' => 'launch-notes', 'seo_description' => 'What we shipped.']);
+    $listedId = (int) $listedPage['id'];
+    PageRepository::update($listedId, ['meta' => ['cms' => ['list_as_post' => true, 'author' => 'Rune', 'post_date' => '2024-06-01', 'category' => 'Releases', 'tags' => 'launch, notes', 'image' => (string) $bigMedia['path']]]]);
+    ok($api->pageMeta($listedId)['author'] === 'Rune' && $api->pageMeta($listedId)['list_as_post'] === true, 'page fields saved from the studio body');
+    (new Publisher())->publishPage($listedId, null);
+    $json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
+    $byHref = array_column($json['posts'], null, 'href');
+    $row = $byHref['/launch-notes.html'] ?? [];
+    ok(($row['title'] ?? '') === 'Launch notes' && $row['author'] === 'Rune' && $row['categories'] === ['Releases'] && $row['published_at'] === '2024-06-01 00:00:00', 'a listed page is on posts/index.json with its fields');
+    ok(str_contains((string) file_get_contents("$site/posts.html"), 'Launch notes') && is_file("$site/posts/category/releases.html"), 'a listed page is on posts.html and gets its category page');
+    ok(str_contains((string) file_get_contents("$site/feed.xml"), '/launch-notes.html'), 'a listed page is in the feed');
+    $sm = (string) file_get_contents("$site/sitemap.xml");
+    ok(substr_count($sm, '/launch-notes.html</loc>') === 1, 'a listed page is in the sitemap once');
+    $pageHtml = (string) file_get_contents("$site/launch-notes.html");
+    ok(str_contains($pageHtml, 'property="article:published_time"') && str_contains($pageHtml, 'property="article:author" content="Rune"') && str_contains($pageHtml, 'content="article"'), 'head.tags adds article meta to a listed page');
+    ok(str_contains($pageHtml, 'property="og:image"') && str_contains($pageHtml, $bigMedia['path']), 'post image is the social image when SEO has none');
+    ok(str_contains($pageHtml, 'type="application/rss+xml"') && str_contains($pageHtml, '/feed.xml'), 'head.tags links the posts feed');
+
+    // Dynamic blocks on an ordinary page.
+    $types = [];
+    foreach ($api->blockTypes() as $t) { $types[CmsStore::blockSlug((string) $t['slug'])] = (int) $t['id']; }
+    ok(isset($types['cms-latest-posts'], $types['cms-tag-list'], $types['cms-archive']), 'Latest posts, Tag list and Post archive block types exist');
+    $home = PageRepository::create(['title' => 'News', 'slug' => 'news']);
+    $homeId = (int) $home['id'];
+    PageRepository::update($homeId, ['blocks' => [
+        ['block_type_id' => $types['cms-latest-posts'], 'data' => ['heading' => 'Latest', 'limit' => 2, 'more_label' => 'All posts']],
+        ['block_type_id' => $types['cms-tag-list'], 'data' => ['heading' => 'Topics', 'kind' => 'Tags']],
+        ['block_type_id' => $types['cms-archive'], 'data' => ['heading' => 'Archive', 'group' => 'Year']],
+    ]]);
+    ok(($api->pageMeta($homeId)['shows_posts'] ?? false) === true, 'a page with post blocks is marked on save');
+    (new Publisher())->publishPage($homeId, null);
+    $news = (string) file_get_contents("$site/news.html");
+    ok(str_contains($news, 'cms-latest') && str_contains($news, 'Launch notes') && substr_count($news, 'class="cms-latest__item"') === 2, 'Latest posts block shows the newest two');
+    ok(str_contains($news, 'href="/posts/tag/launch.html" rel="tag">launch</a>') && str_contains($news, 'cms-terms__count'), 'Tag list block links tag pages with counts');
+    ok(str_contains($news, '<summary>2024 <span class="cms-archive__count">') && str_contains($news, 'Field notes'), 'Archive block groups posts by year');
+    ok(str_contains($news, 'href="/posts.html">All posts</a>'), 'Latest posts links posts.html');
+    ok(!str_contains($news, 'object-position'), 'no focal point before one is set');
+
+    // Publishing posts republishes the pages that show them.
+    $api->updateMedia((int) $bigMedia['id'], ['focal' => ['x' => 30, 'y' => 70], 'crops' => ['sm' => ['x' => 10, 'y' => 10, 'w' => 50, 'h' => 50]], 'alt' => 'Big test image']);
+    $r = $call('POST', 'posts', ['title' => 'Fresh news', 'status' => 'published', 'body_markdown' => 'New', 'published_at' => date('Y-m-d H:i:s', time() - 30), 'featured_image' => (string) $bigMedia['path'], 'author_name' => 'Rune']);
+    $freshId = (int) $r['post']['id'];
+    $r = $call('POST', 'posts/publish');
+    ok(($r['pages_republished'] ?? 0) >= 1, 'publish posts republishes pages that list posts: ' . json_encode($r['pages_republished'] ?? null));
+    $news = (string) file_get_contents("$site/news.html");
+    ok(str_contains($news, 'Fresh news') && str_contains($news, 'object-position:30% 70%'), 'the Latest posts block has the new post and its focal point');
+    $fresh = '';
+    foreach ($api->option('posts') as $row) { if ((int) $row['id'] === $freshId) { $fresh = CmsPublish::postPath($row); } }
+    $freshHtml = (string) file_get_contents("$site/$fresh");
+    ok(str_contains($freshHtml, 'object-position:30% 70%') && str_contains($freshHtml, 'media="(max-width: 640px)"'), 'post page image has the focal point and the small crop');
+    ok(str_contains($freshHtml, 'alt="Big test image"') && str_contains($freshHtml, 'property="article:author" content="Rune"'), 'post page has the library alt text and article meta');
+    $json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
+    $first = $json['posts'][0] ?? [];
+    ok(($first['image_style'] ?? '') === 'object-position:30% 70%', 'posts/index.json carries the focal point: ' . json_encode($first['image_style'] ?? null));
+    $crop = array_values(array_filter($first['image_sources'] ?? [], static fn ($s) => ($s['media'] ?? '') === '(max-width: 640px)'));
+    ok($crop !== [] && str_starts_with((string) $crop[0]['srcset'], '/uploads/') && str_contains((string) $crop[0]['srcset'], '-crop-sm'), 'posts/index.json carries the small crop: ' . json_encode($first['image_sources'] ?? null));
+
+    // Feeds come from renderFeed.
+    $feed = (string) file_get_contents("$site/feed.xml");
+    ok(str_contains($feed, '<rss version="2.0"') && str_contains($feed, 'Fresh news') && str_contains($feed, '#page-' . $listedId), 'feed.xml is rendered by Sneeze, pages keep a stable id');
+
+    // Renaming a listed page is logged with the old and new address.
+    PageRepository::update($listedId, ['slug' => 'launch-notes-2024']);
+    (new Publisher())->publishPage($listedId, null);
+    $hrefs = array_column(json_decode((string) file_get_contents("$site/posts/index.json"), true)['posts'], 'href');
+    ok(in_array('/launch-notes-2024.html', $hrefs, true) && !in_array('/launch-notes.html', $hrefs, true), 'a renamed listed page moves on posts.html');
+    $entries = $api->activity(['source' => 'cms', 'limit' => 200])['entries'];
+    $byAction = [];
+    foreach ($entries as $e) { $byAction[$e['action']][] = $e; }
+    $renamed = $byAction['cms.page_renamed'][0]['details'] ?? [];
+    ok(($renamed['changes']['slug'] ?? null) === ['launch-notes', 'launch-notes-2024'], 'rename is in the activity log with old_slug');
+    $created = $byAction['cms.post_created'][0]['details'] ?? [];
+    ok(str_contains((string) ($created['label'] ?? ''), 'Fresh news') && ($created['changes']['title'][1] ?? '') === 'Fresh news', 'post create has a label and changes');
+    ok(str_starts_with((string) ($byAction['cms.publish'][0]['details']['label'] ?? ''), 'Published '), 'publish has a label');
+
+    // Unlisting takes the page off posts.html on its next publish.
+    PageRepository::update($listedId, ['meta' => ['cms' => ['list_as_post' => false]]]);
+    (new Publisher())->publishPage($listedId, null);
+    ok(!str_contains((string) file_get_contents("$site/posts/index.json"), 'launch-notes'), 'an unlisted page leaves posts.html');
+    $api->updateMedia((int) $bigMedia['id'], ['focal' => null, 'crops' => [], 'alt' => '']);
+    $call('DELETE', 'posts', [], ['id' => (string) $freshId]);
+    $call('POST', 'posts/publish');
+    ok(PluginHooks::errors() === [], 'no hook errors after the extended API checks: ' . json_encode(PluginHooks::errors()));
+} else {
+    echo "skip extended Plugin API 5 checks (host has no page fields)\n";
+    // Without block.data the dynamic blocks are filled through compile.blocks.
+    $types = [];
+    foreach ($api->blockTypes() as $t) { $types[CmsStore::blockSlug((string) $t['slug'])] = (int) $t['id']; }
+    $news = PageRepository::create(['title' => 'News', 'slug' => 'news']);
+    PageRepository::update((int) $news['id'], ['blocks' => [['block_type_id' => $types['cms-latest-posts'], 'data' => ['heading' => 'Latest', 'limit' => 2]]]]);
+    (new Publisher())->publishPage((int) $news['id'], null);
+    ok(substr_count((string) file_get_contents("$site/news.html"), 'class="cms-latest__item"') === 2, 'Latest posts block works on an older API 5 host');
+}
+
 // Deploys send the CMS files and everything in posts/
 $deploy = Deployer::fileSet();
 foreach (['posts.html', 'posts/index.json', 'feed.xml', 'posts/tag/launch.html', 'posts/tag/launch.xml', 'posts/field-notes.html', 'posts/second-post-2024-04-02-1405.html', "posts/$laterFile.html"] as $path) {

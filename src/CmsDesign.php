@@ -171,6 +171,7 @@ class CmsDesign
                 ['code' => '{{{post.body}}}', 'label' => 'Body (HTML)'],
                 ['code' => '{{post.excerpt}}', 'label' => 'Excerpt'],
                 ['code' => '{{post.image}}', 'label' => 'Featured image URL'],
+                ['code' => '<img src="{{post.image}}" alt="{{post.image_alt}}">', 'label' => 'Featured image with its alt text'],
                 ['code' => '{{post.author}}', 'label' => 'Author'],
                 ['code' => '{{post.author_url}}', 'label' => 'Author URL'],
                 ['code' => '<time datetime="{{post.datetime}}">{{post.date}}</time>', 'label' => 'Date (in the chosen format)'],
@@ -247,12 +248,14 @@ class CmsDesign
             return [
                 ['html' => CmsPublish::postTemplateHtmlV1(), 'css' => CmsPublish::postTemplateCssV1(), 'js' => ''],
                 ['html' => CmsLegacyTemplates::postHtmlV1(), 'css' => CmsLegacyTemplates::postCssV1(), 'js' => ''],
+                ['html' => CmsLegacyTemplates::postHtmlV2(), 'css' => CmsLegacyTemplates::postCssV2(), 'js' => ''],
             ];
         }
         return [
             ['html' => CmsPublish::legacyIndexTemplateHtml(), 'css' => CmsPublish::indexTemplateCssV1(), 'js' => ''],
             ['html' => CmsPublish::indexTemplateHtmlV2(), 'css' => CmsPublish::indexTemplateCssV1(), 'js' => CmsPublish::indexTemplateJsV2()],
             ['html' => CmsLegacyTemplates::indexHtmlV1(), 'css' => CmsLegacyTemplates::indexCssV1(), 'js' => CmsLegacyTemplates::indexJsV1()],
+            ['html' => CmsLegacyTemplates::indexHtmlV2(), 'css' => CmsLegacyTemplates::indexCssV2(), 'js' => CmsLegacyTemplates::indexJsV2()],
         ];
     }
 
@@ -299,7 +302,7 @@ class CmsDesign
         {{#if cms.post_show_meta}}<p class="post-article__meta">{{#if post.author}}<span itemprop="author">{{#if post.author_url}}<a href="{{post.author_url}}">{{post.author}}</a>{{/if}}{{#unless post.author_url}}{{post.author}}{{/unless}}</span>{{/if}}{{#if post.date}}<time datetime="{{post.datetime}}" itemprop="datePublished">{{post.date}}</time>{{/if}}{{#if cms.post_show_reading_time}}<span>{{post.reading_time}}</span>{{/if}}</p>{{/if}}
         {{#unless cms.post_show_meta}}{{#if cms.post_show_reading_time}}<p class="post-article__meta"><span>{{post.reading_time}}</span></p>{{/if}}{{/unless}}
       </header>
-      {{#if cms.post_show_image}}{{#if post.image}}<figure class="post-article__hero"><img src="{{post.image}}" alt="" itemprop="image"></figure>{{/if}}{{/if}}
+      {{#if cms.post_show_image}}{{#if post.image}}<figure class="post-article__hero"><img src="{{post.image}}" alt="{{post.image_alt}}" itemprop="image"{{#if post.image_width}} width="{{post.image_width}}" height="{{post.image_height}}"{{/if}}></figure>{{/if}}{{/if}}
       <div class="prose post-article__body" itemprop="articleBody">{{{post.body}}}</div>
       {{#if cms.post_show_tags}}{{#if post.has_terms}}<p class="post-article__tax">{{#each post.category_links}}<a href="{{href}}" rel="category">{{name}}</a>{{/each}}{{#each post.tag_links}}<a href="{{href}}" rel="tag">#{{name}}</a>{{/each}}</p>{{/if}}{{/if}}
       {{#if cms.post_show_nav}}{{#if post.has_nav}}<nav class="post-nav" aria-label="More posts">
@@ -311,7 +314,7 @@ class CmsDesign
         <ul>{{#each post.related}}<li><a href="{{href}}">{{title}}</a>{{#if date}} <time datetime="{{datetime}}">{{date}}</time>{{/if}}</li>{{/each}}</ul>
       </aside>{{/if}}{{/if}}
     </article>
-HTML);
+HTML, '{{#if post.datetime}}<meta property="article:published_time" content="{{post.datetime}}">{{/if}}{{#if post.author}}<meta property="article:author" content="{{post.author}}">{{/if}}{{#each post.categories}}<meta property="article:section" content="{{this}}">{{/each}}{{#each post.tags}}<meta property="article:tag" content="{{this}}">{{/each}}');
     }
 
     public static function postCss(): string
@@ -331,7 +334,7 @@ HTML);
 .post-article__meta { color: var(--color-muted); font-size: .92rem; margin: .75rem 0 0; }
 .post-article__meta > * + *::before { content: "·"; margin: 0 .5em; }
 .post-article__hero { margin: 0 auto 1.75rem; max-width: calc(var(--post-measure) + 16rem); border-radius: var(--radius-md); overflow: hidden; }
-.post-article__hero img { width: 100%; display: block; }
+.post-article__hero img { width: 100%; height: auto; display: block; max-height: 36rem; object-fit: cover; }
 .post-article__tax { margin-top: 2rem; color: var(--color-muted); font-size: .9rem; display: flex; flex-wrap: wrap; gap: .35rem .75rem; }
 .post-article__tax a { color: inherit; }
 .post-nav { display: flex; gap: 1rem; justify-content: space-between; margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--color-border); }
@@ -491,6 +494,24 @@ CSS;
       var img = image.tagName === 'IMG' ? image : image.querySelector('img');
       if (post.image && img) {
         img.src = post.image;
+        // Focal point and crops from the media library, as Sneeze renders them on the server.
+        if (post.image_style) img.setAttribute('style', post.image_style);
+        if (post.image_srcset) {
+          img.setAttribute('srcset', post.image_srcset);
+          if (post.image_sizes) img.setAttribute('sizes', post.image_sizes);
+        }
+        if (post.image_sources && post.image_sources.length && img.parentNode) {
+          var picture = document.createElement('picture');
+          post.image_sources.forEach(function (source) {
+            var el = document.createElement('source');
+            if (source.media) el.setAttribute('media', source.media);
+            if (source.type) el.setAttribute('type', source.type);
+            el.setAttribute('srcset', source.srcset || '');
+            picture.appendChild(el);
+          });
+          img.parentNode.replaceChild(picture, img);
+          picture.appendChild(img);
+        }
         if (image.tagName === 'A') image.href = post.href || '#';
       } else {
         image.remove();

@@ -10,6 +10,54 @@ export default async function boot(sneeze) {
     bind.dataset.booted = '1';
     wireBind(sneeze, bind);
   }
+  const pagePanel = document.getElementById('cms-page-panel');
+  if (pagePanel && pagePanel.dataset.booted !== '1') {
+    pagePanel.dataset.booted = '1';
+    wirePagePanel(sneeze, pagePanel);
+  }
+}
+
+// True when a block tree has a block that lists posts.
+const POST_BLOCKS = ['cms-latest-posts', 'cms-tag-list', 'cms-archive', 'cms-list'];
+function showsPosts(blocks) {
+  return (blocks || []).some((block) => {
+    const slug = String(block?.block_type?.slug || block?.slug || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    return POST_BLOCKS.includes(slug) || showsPosts(block?.children);
+  });
+}
+
+// The CMS box in the page settings: says whether the open page is on posts.html or shows
+// posts, and confirms after a publish that the post lists followed.
+function wirePagePanel(sneeze, root) {
+  const state = root.querySelector('[data-cms-page-state]');
+  const blocks = root.querySelector('[data-cms-page-blocks]');
+  const owner = root.querySelector('[data-cms-page-owner]');
+  const list = root.querySelector('[data-cms-page-list]');
+  sneeze.api(`api/plugin/${sneeze.plugin.id}/me`).then((me) => {
+    if (list && me?.posts_url) list.href = me.posts_url;
+  }).catch(() => {});
+
+  const listed = () => !!sneeze.studio.getPageField('list_as_post');
+  const fill = (page) => {
+    if (!page) return;
+    const meta = page.meta?.[sneeze.plugin.id] || {};
+    const on = listed();
+    if (state) {
+      state.textContent = on
+        ? `Listed on posts.html${meta.post_date ? ` (dated ${meta.post_date})` : ''}. Publish the page to update the list, feeds and tag pages.`
+        : 'Tick “List on posts.html” to show this page with the posts.';
+    }
+    if (blocks) blocks.hidden = !(showsPosts(page.blocks) || meta.shows_posts);
+    if (owner) owner.hidden = String(page.slug || '') !== 'posts';
+  };
+  sneeze.studio.on('page', fill);
+  sneeze.studio.on('saved', fill);
+  sneeze.studio.on('publish', ({ page } = {}) => {
+    if (page && listed()) {
+      sneeze.studio.notify('posts.html, the feeds and the tag pages now include this page.');
+    }
+  });
+  fill(sneeze.studio.getState?.()?.page);
 }
 
 function wireWorkspace(sneeze, root, editors) {
