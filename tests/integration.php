@@ -153,6 +153,41 @@ ok(!is_file($site . '/posts/draft-canvas-post.html') && str_contains((string) fi
 $call('DELETE', 'posts', [], ['id' => (string) $canvasId]);
 $call('DELETE', 'posts/trash', [], ['id' => (string) $canvasId]);
 
+// Writing features: anchors, contents, callouts, footnotes, link posts, checks, duplicate, calendar, snippets
+$rich = $call('POST', 'posts', ['title' => 'Rich post', 'status' => 'published', 'post_type' => 'link', 'link_url' => 'https://example.org/read', 'published_at' => '2024-05-01 08:00:00',
+    'body_html' => '<h2>Alpha part</h2><p>Text[^1] here.</p><h2>Beta part</h2><p>[!warning] Careful.</p><h3>Gamma part</h3><p>[^1]: The note.</p>']);
+$richId = (int) $rich['post']['id'];
+ok($rich['post']['post_type'] === 'link' && $rich['post']['link_url'] === 'https://example.org/read', 'link post keeps its type and address');
+$call('POST', 'posts/publish');
+$richFile = (string) $postBy('id', $richId)['file'];
+$richHtml = (string) @file_get_contents("$site/posts/$richFile.html");
+ok(str_contains($richHtml, 'id="alpha-part"') && str_contains($richHtml, 'cms-anchor') && str_contains($richHtml, 'cms-callout-warning') && str_contains($richHtml, 'href="#fn-1"'), 'published post has anchors, a callout and a footnote');
+ok(!str_contains($richHtml, 'class="cms-toc"'), 'no table of contents while the option is off');
+$call('POST', 'design/options', ['options' => ['post_toc' => 'auto', 'post_progress' => true]]);
+$call('POST', 'posts/publish');
+$richHtml = (string) @file_get_contents("$site/posts/$richFile.html");
+ok(str_contains($richHtml, 'class="cms-toc"') && str_contains($richHtml, 'href="#beta-part"') && str_contains($richHtml, 'cms-progress-bar'), 'table of contents and progress bar when the options are on');
+ok(!preg_match('#sneeze/|plugin-assets|api/plugin#', $richHtml), 'rich post file does not reference the studio');
+$api->setOption('design', null);
+$check = $call('POST', 'posts/check', ['title' => 'Rich post', 'body_html' => '<p>Short <img src="/a.jpg"></p>']);
+ok($check['words'] === 1 && count($check['missing_alt']) === 1 && $check['seo']['total'] === 8, 'check route reports words, alt text and the SEO checklist');
+$dup = $call('POST', 'posts/duplicate', ['id' => $richId]);
+$dupId = (int) $dup['post']['id'];
+ok($dupId !== $richId && $dup['post']['status'] === 'draft' && $dup['post']['title'] === 'Copy of Rich post' && empty($dup['post']['file']) && $dup['post']['link_url'] === 'https://example.org/read', 'duplicate makes an unpublished copy');
+$moved = $call('POST', 'posts/reschedule', ['id' => $dupId, 'date' => '2031-02-03']);
+ok(str_starts_with((string) ($moved['post']['published_at'] ?? ''), '2031-02-03'), 'calendar reschedule moves a draft');
+ok(isset($call('POST', 'posts/reschedule', ['id' => $richId, 'date' => '2031-02-03'])['error']), 'a live post cannot be moved in the calendar');
+$snip = $call('POST', 'posts/snippets', ['name' => 'Sign-off', 'kind' => 'snippet', 'html' => '<p>Thanks for reading.</p>']);
+$tpl = $call('POST', 'posts/snippets', ['name' => 'Review', 'kind' => 'template', 'html' => '<h2>Verdict</h2>']);
+ok(count($tpl['snippets']) === 2 && $tpl['snippets'][0]['id'] !== $tpl['snippets'][1]['id'], 'snippets and templates are stored');
+$left = $call('DELETE', 'posts/snippets', [], ['id' => (string) $snip['snippets'][0]['id']]);
+ok(count($left['snippets']) === 1 && $left['snippets'][0]['name'] === 'Review', 'a snippet can be deleted');
+foreach ([$dupId, $richId] as $gone) {
+    $call('DELETE', 'posts', [], ['id' => (string) $gone]);
+    $call('DELETE', 'posts/trash', [], ['id' => (string) $gone]);
+}
+$call('POST', 'posts/publish');
+
 // Archive a non-home page: host rewrites sitemap with scope unpublish; posts must stay, archived page gone
 $other = null;
 foreach (PageRepository::all() as $p) { if (($p['slug'] ?? '') !== 'index') { $other = $p; break; } }
