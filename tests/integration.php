@@ -403,6 +403,91 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     ok(substr_count((string) file_get_contents("$site/news.html"), 'class="cms-latest__item"') === 2, 'Latest posts block works on an older API 5 host');
 }
 
+// Revisions: each save keeps the version before it.
+$r = $call('POST', 'posts', ['title' => 'Rev one', 'status' => 'draft', 'body_html' => '<p>First</p>']);
+$revId = (int) $r['post']['id'];
+$call('POST', 'posts', ['id' => $revId, 'title' => 'Rev two', 'status' => 'draft', 'body_html' => '<p>Second</p>']);
+$call('POST', 'posts', ['id' => $revId, 'title' => 'Rev three', 'status' => 'draft', 'body_html' => '<p>Third</p>']);
+$call('POST', 'posts', ['id' => $revId, 'title' => 'Rev three', 'status' => 'draft', 'body_html' => '<p>Third</p>']);
+$revs = $call('GET', 'posts/revisions', [], ['id' => (string) $revId])['revisions'] ?? [];
+ok(array_column($revs, 'title') === ['Rev two', 'Rev one'], 'revisions keep earlier versions, newest first: ' . json_encode(array_column($revs, 'title')));
+ok(count($revs) === 2 && $revs[0]['rev'] === 2 && $revs[1]['body_html'] === '<p>First</p>' && isset($revs[0]['body_editor']), 'saving without changes adds no revision');
+for ($i = 0; $i < CmsStore::REVISIONS_KEEP + 3; $i++) {
+    $call('POST', 'posts', ['id' => $revId, 'title' => 'Rev ' . $i, 'status' => 'draft']);
+}
+ok(count($api->option('rev_' . $revId)) === CmsStore::REVISIONS_KEEP, 'only the last ' . CmsStore::REVISIONS_KEEP . ' revisions are kept');
+
+// Pinned posts and series.
+$seriesIds = [];
+foreach (['2025-05-01 09:00:00' => 'Trip day one', '2025-05-02 09:00:00' => 'Trip day two', '2025-05-03 09:00:00' => 'Trip day three'] as $at => $title) {
+    $r = $call('POST', 'posts', ['title' => $title, 'status' => 'published', 'body_html' => '<p>' . $title . '</p>', 'published_at' => $at, 'series' => 'Road trip']);
+    $seriesIds[] = (int) $r['post']['id'];
+}
+$r = $call('POST', 'posts', ['title' => 'Pinned note', 'status' => 'published', 'body_html' => '<p>Read me first</p>', 'published_at' => '2020-01-01 09:00:00', 'pinned' => true]);
+$pinnedId = (int) $r['post']['id'];
+ok(($r['post']['pinned'] ?? null) === true && ($api->option('posts')[array_key_last($api->option('posts'))]['series'] ?? null) === '', 'pinned is stored');
+$call('POST', 'posts/publish');
+$json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
+ok(($json['posts'][0]['title'] ?? '') === 'Pinned note' && $json['posts'][0]['pinned'] === true && $json['posts'][1]['pinned'] === false, 'pinned post leads posts/index.json');
+$listing = (string) file_get_contents("$site/posts.html");
+ok(strpos($listing, 'Pinned note') < strpos($listing, 'Trip day three') && str_contains($listing, 'post-list__pinned') && str_contains($listing, 'is-pinned'), 'pinned post leads posts.html with its label');
+$feed = (string) file_get_contents("$site/feed.xml");
+ok(strpos($feed, 'Trip day three') < strpos($feed, 'Pinned note'), 'the feed stays by date');
+$dayTwo = (string) file_get_contents($site . '/posts/trip-day-two-2025-05-02-0900.html');
+ok(str_contains($dayTwo, 'Part 2 of 3 in “Road trip”') || str_contains($dayTwo, 'Part 2 of 3 in &ldquo;Road trip&rdquo;') || str_contains($dayTwo, 'Part 2 of 3 in &#8220;Road trip&#8221;'), 'post page says which part of the series it is');
+ok(str_contains($dayTwo, 'href="/posts/trip-day-one-2025-05-01-0900.html"><span>← Previous part</span>') && str_contains($dayTwo, 'href="/posts/trip-day-three-2025-05-03-0900.html"><span>Next part →</span>'), 'previous and next part links');
+ok(substr_count($dayTwo, '<li') >= 3 && str_contains($dayTwo, 'aria-current="page"'), 'series box lists every part');
+$oldPage = (string) file_get_contents("$site/posts/old-post.html");
+ok(!str_contains($oldPage, 'class="post-series"'), 'posts outside a series get no series box');
+
+// Bulk actions.
+$r = $call('POST', 'posts/bulk', ['ids' => $seriesIds, 'action' => 'add_tag', 'value' => 'roadtrip']);
+ok(($r['changed'] ?? 0) === 3 && $r['published'] === false, 'bulk add tag saves without publishing');
+$tagged = array_filter($api->option('posts'), static fn (array $p): bool => in_array('roadtrip', (array) ($p['tags'] ?? []), true));
+ok(count($tagged) === 3, 'bulk add tag tags every post');
+$r = $call('POST', 'posts/bulk', ['ids' => [$seriesIds[2]], 'action' => 'unpublish']);
+ok(($r['published'] ?? false) === true && str_contains((string) file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html'), 'url=/posts.html'), 'bulk unpublish takes the post off the site');
+ok(str_contains((string) file_get_contents($site . '/posts/trip-day-two-2025-05-02-0900.html'), 'Part 2 of 2'), 'the series follows');
+ok(is_file("$site/posts/tag/roadtrip.html"), 'bulk tags reach the site at the publish');
+$r = $call('POST', 'posts/bulk', ['ids' => [$seriesIds[2]], 'action' => 'publish']);
+ok(($r['published'] ?? false) === true && str_contains((string) file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html'), 'Trip day three'), 'bulk publish puts it back at its address');
+$r = $call('POST', 'posts/bulk', ['ids' => [$pinnedId], 'action' => 'unpin']);
+$call('POST', 'posts/publish');
+$json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
+ok(($json['posts'][0]['title'] ?? '') !== 'Pinned note', 'unpinned post goes back to its date');
+ok(($call('POST', 'posts/bulk', ['ids' => [$pinnedId], 'action' => 'add_tag'])['ok'] ?? null) === false, 'a tag action needs a tag');
+ok(count($call('GET', 'posts/revisions', [], ['id' => (string) $pinnedId])['revisions'] ?? []) === 1, 'bulk changes keep a revision');
+
+// Trash: delete moves a post there, restore brings it back as a draft, 30 days purge it.
+$r = $call('DELETE', 'posts', [], ['id' => (string) $seriesIds[2]]);
+ok(($r['trashed'] ?? false) === true, 'delete moves to the trash');
+$listed = $call('GET', 'posts');
+ok(!in_array($seriesIds[2], array_map('intval', array_column($listed['posts'], 'id')), true) && $listed['trash_count'] >= 1, 'trashed post leaves the post list');
+$trash = $call('GET', 'posts/trash');
+ok(in_array($seriesIds[2], array_map('intval', array_column($trash['posts'], 'id')), true) && !isset($trash['posts'][0]['body_html']) && $trash['days'] === 30, 'trash lists it with when it goes');
+$call('POST', 'posts/publish');
+ok(str_contains((string) file_get_contents($site . '/posts/trip-day-three-2025-05-03-0900.html'), 'url=/posts.html'), 'a trashed post leaves the site at the next publish');
+$r = $call('POST', 'posts/restore', ['id' => $seriesIds[2]]);
+ok(($r['post']['status'] ?? '') === 'draft' && ($r['post']['file'] ?? '') === 'trip-day-three-2025-05-03-0900', 'restore brings it back as a draft with its address');
+$r = $call('POST', 'posts/bulk', ['ids' => [$seriesIds[2], $revId], 'action' => 'trash']);
+ok(($r['changed'] ?? 0) === 2, 'bulk trash');
+$trashRows = $api->option('trash');
+foreach ($trashRows as &$row) {
+    if ((int) $row['id'] === $revId) { $row['trashed_at'] = date('Y-m-d H:i:s', time() - 31 * 86400); }
+}
+unset($row);
+$api->setOption('trash', $trashRows);
+$call('GET', 'posts');
+$trashIds = array_map('intval', array_column($api->option('trash', []), 'id'));
+ok(!in_array($revId, $trashIds, true) && in_array($seriesIds[2], $trashIds, true), 'posts older than 30 days in the trash are deleted');
+ok($api->option('rev_' . $revId) === null, 'their revisions go with them');
+$r = $call('DELETE', 'posts/trash', [], ['all' => '1']);
+ok(($r['deleted'] ?? 0) >= 1 && $api->option('trash') === null, 'empty the trash');
+$audit = Database::pdo()->query("SELECT action FROM audit_log WHERE action LIKE 'cms.%'")->fetchAll(PDO::FETCH_COLUMN);
+ok(in_array('cms.post_trashed', $audit, true) && in_array('cms.post_restored', $audit, true) && in_array('cms.post_purged', $audit, true) && in_array('cms.posts_bulk', $audit, true), 'trash and bulk actions are in the activity log');
+$call('POST', 'posts/publish');
+ok(PluginHooks::errors() === [], 'no hook errors after trash and bulk: ' . json_encode(PluginHooks::errors()));
+
 // Deploys send the CMS files and everything in posts/
 $deploy = Deployer::fileSet();
 foreach (['posts.html', 'posts/index.json', 'feed.xml', 'posts/tag/launch.html', 'posts/tag/launch.xml', 'posts/field-notes.html', 'posts/second-post-2024-04-02-1405.html', "posts/$laterFile.html"] as $path) {

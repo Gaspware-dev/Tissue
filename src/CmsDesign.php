@@ -33,6 +33,10 @@ class CmsDesign
             ['key' => 'nav_newer_label', 'kind' => 'post', 'label' => 'Newer post label', 'type' => 'text', 'default' => 'Newer post →'],
             ['key' => 'post_show_related', 'kind' => 'post', 'label' => 'Show related posts', 'type' => 'checkbox', 'default' => true, 'help' => 'Up to three posts that share a tag or category, otherwise the latest posts.'],
             ['key' => 'related_heading', 'kind' => 'post', 'label' => 'Related posts heading', 'type' => 'text', 'default' => 'Related posts'],
+            ['key' => 'post_show_series', 'kind' => 'post', 'label' => 'Show the series box', 'type' => 'checkbox', 'default' => true, 'help' => 'On posts in a series: which part this is, every part, and links to the previous and next part.'],
+            ['key' => 'series_label', 'kind' => 'post', 'label' => 'Series text', 'type' => 'text', 'default' => 'Part {n} of {total} in “{series}”', 'help' => '{n} is this part, {total} the number of parts, {series} the series name.'],
+            ['key' => 'series_previous_label', 'kind' => 'post', 'label' => 'Previous part label', 'type' => 'text', 'default' => '← Previous part'],
+            ['key' => 'series_next_label', 'kind' => 'post', 'label' => 'Next part label', 'type' => 'text', 'default' => 'Next part →'],
 
             ['key' => 'list_heading', 'kind' => 'posts', 'label' => 'Heading', 'type' => 'text', 'default' => 'Posts'],
             ['key' => 'list_intro', 'kind' => 'posts', 'label' => 'Intro text', 'type' => 'textarea', 'default' => '', 'help' => 'Shown under the heading. Leave empty to hide it.'],
@@ -46,6 +50,7 @@ class CmsDesign
             ['key' => 'list_show_reading_time', 'kind' => 'posts', 'label' => 'Show reading time', 'type' => 'checkbox', 'default' => false],
             ['key' => 'list_show_author', 'kind' => 'posts', 'label' => 'Show authors', 'type' => 'checkbox', 'default' => false],
             ['key' => 'list_show_excerpt', 'kind' => 'posts', 'label' => 'Show excerpts', 'type' => 'checkbox', 'default' => true],
+            ['key' => 'list_pinned_label', 'kind' => 'posts', 'label' => 'Pinned label', 'type' => 'text', 'default' => 'Pinned', 'help' => 'Shown on pinned posts, which come first. Leave empty to hide the label.'],
             ['key' => 'list_show_search', 'kind' => 'posts', 'label' => 'Show a search box', 'type' => 'checkbox', 'default' => true, 'help' => 'Searches titles, excerpts, tags, and post text in the visitor’s browser.'],
             ['key' => 'list_search_label', 'kind' => 'posts', 'label' => 'Search box text', 'type' => 'text', 'default' => 'Search posts'],
             ['key' => 'list_page_size', 'kind' => 'posts', 'label' => 'Posts before “Show more”', 'type' => 'number', 'default' => 10, 'min' => 0, 'max' => 200, 'help' => '0 shows every post at once.'],
@@ -146,6 +151,13 @@ class CmsDesign
         return str_contains($label, '{n}') ? str_replace('{n}', (string) $minutes, $label) : $minutes . ' ' . $label;
     }
 
+    /** The series text option with {n}, {total}, and {series} replaced. */
+    public static function seriesLabel(string $pattern, int $part, int $total, string $series): string
+    {
+        $pattern = trim($pattern) === '' ? 'Part {n} of {total} in “{series}”' : $pattern;
+        return strtr($pattern, ['{n}' => (string) $part, '{total}' => (string) $total, '{series}' => $series]);
+    }
+
     /** A heading option with {name} replaced. */
     public static function termHeading(string $pattern, string $name): string
     {
@@ -182,6 +194,10 @@ class CmsDesign
                 ['code' => "{{#if post.older}}<a href=\"{{post.older.href}}\">{{post.older.title}}</a>{{/if}}", 'label' => 'Older post'],
                 ['code' => "{{#if post.newer}}<a href=\"{{post.newer.href}}\">{{post.newer.title}}</a>{{/if}}", 'label' => 'Newer post'],
                 ['code' => "{{#each post.related}}\n  <a href=\"{{href}}\">{{title}}</a>\n{{/each}}", 'label' => 'Related posts'],
+                ['code' => "{{#if post.series}}{{post.series.label}}{{/if}}", 'label' => 'Series: “Part 2 of 4 in …”'],
+                ['code' => "{{#each post.series.parts}}\n  {{#if is_current}}<strong>{{title}}</strong>{{/if}}{{#unless is_current}}<a href=\"{{href}}\">{{title}}</a>{{/unless}}\n{{/each}}", 'label' => 'Every part of the series'],
+                ['code' => "{{#if post.series.next}}<a href=\"{{post.series.next.href}}\">{{post.series.next.title}}</a>{{/if}}", 'label' => 'Next part of the series'],
+                ['code' => "{{#if post.series.previous}}<a href=\"{{post.series.previous.href}}\">{{post.series.previous.title}}</a>{{/if}}", 'label' => 'Previous part of the series'],
                 ['code' => '{{cms.posts_url}}', 'label' => 'URL of posts.html'],
                 ['code' => "{{#if post.image}}\n{{/if}}", 'label' => 'Only if there is an image'],
             ], $shared);
@@ -195,6 +211,7 @@ class CmsDesign
             ['code' => '<time datetime="{{datetime}}">{{date}}</time>', 'label' => 'Date (in the loop)'],
             ['code' => '{{reading_time}}', 'label' => 'Reading time (in the loop)'],
             ['code' => '{{author}}', 'label' => 'Author (in the loop)'],
+            ['code' => "{{#if pinned}}Pinned{{/if}}", 'label' => 'Only on pinned posts (in the loop)'],
             ['code' => '{{listing.heading}}', 'label' => 'Heading (changes on tag pages)'],
             ['code' => "{{#if listing.is_term}}\n{{/if}}", 'label' => 'Only on tag and category pages'],
             ['code' => '{{listing.feed}}', 'label' => 'RSS feed of this list'],
@@ -249,6 +266,7 @@ class CmsDesign
                 ['html' => CmsPublish::postTemplateHtmlV1(), 'css' => CmsPublish::postTemplateCssV1(), 'js' => ''],
                 ['html' => CmsLegacyTemplates::postHtmlV1(), 'css' => CmsLegacyTemplates::postCssV1(), 'js' => ''],
                 ['html' => CmsLegacyTemplates::postHtmlV2(), 'css' => CmsLegacyTemplates::postCssV2(), 'js' => ''],
+                ['html' => CmsLegacyTemplates::postHtmlV3(), 'css' => CmsLegacyTemplates::postCssV3(), 'js' => ''],
             ];
         }
         return [
@@ -256,6 +274,7 @@ class CmsDesign
             ['html' => CmsPublish::indexTemplateHtmlV2(), 'css' => CmsPublish::indexTemplateCssV1(), 'js' => CmsPublish::indexTemplateJsV2()],
             ['html' => CmsLegacyTemplates::indexHtmlV1(), 'css' => CmsLegacyTemplates::indexCssV1(), 'js' => CmsLegacyTemplates::indexJsV1()],
             ['html' => CmsLegacyTemplates::indexHtmlV2(), 'css' => CmsLegacyTemplates::indexCssV2(), 'js' => CmsLegacyTemplates::indexJsV2()],
+            ['html' => CmsLegacyTemplates::indexHtmlV3(), 'css' => CmsLegacyTemplates::indexCssV3(), 'js' => CmsLegacyTemplates::indexJsV3()],
         ];
     }
 
@@ -303,7 +322,15 @@ class CmsDesign
         {{#unless cms.post_show_meta}}{{#if cms.post_show_reading_time}}<p class="post-article__meta"><span>{{post.reading_time}}</span></p>{{/if}}{{/unless}}
       </header>
       {{#if cms.post_show_image}}{{#if post.image}}<figure class="post-article__hero"><img src="{{post.image}}" alt="{{post.image_alt}}" itemprop="image"{{#if post.image_width}} width="{{post.image_width}}" height="{{post.image_height}}"{{/if}}></figure>{{/if}}{{/if}}
+      {{#if cms.post_show_series}}{{#if post.series}}<nav class="post-series" aria-label="{{post.series.name}}">
+        <p class="post-series__label">{{post.series.label}}</p>
+        <ol class="post-series__parts">{{#each post.series.parts}}<li{{#if is_current}} class="is-current" aria-current="page"{{/if}}>{{#if is_current}}<span>{{title}}</span>{{/if}}{{#unless is_current}}<a href="{{href}}">{{title}}</a>{{/unless}}</li>{{/each}}</ol>
+      </nav>{{/if}}{{/if}}
       <div class="prose post-article__body" itemprop="articleBody">{{{post.body}}}</div>
+      {{#if cms.post_show_series}}{{#if post.series.has_nav}}<nav class="post-nav post-nav--series" aria-label="{{post.series.name}}">
+        {{#if post.series.previous}}<a class="post-nav__link post-nav__link--older" href="{{post.series.previous.href}}"><span>{{cms.series_previous_label}}</span>{{post.series.previous.title}}</a>{{/if}}
+        {{#if post.series.next}}<a class="post-nav__link post-nav__link--newer" href="{{post.series.next.href}}"><span>{{cms.series_next_label}}</span>{{post.series.next.title}}</a>{{/if}}
+      </nav>{{/if}}{{/if}}
       {{#if cms.post_show_tags}}{{#if post.has_terms}}<p class="post-article__tax">{{#each post.category_links}}<a href="{{href}}" rel="category">{{name}}</a>{{/each}}{{#each post.tag_links}}<a href="{{href}}" rel="tag">#{{name}}</a>{{/each}}</p>{{/if}}{{/if}}
       {{#if cms.post_show_nav}}{{#if post.has_nav}}<nav class="post-nav" aria-label="More posts">
         {{#if post.older}}<a class="post-nav__link post-nav__link--older" href="{{post.older.href}}" rel="prev"><span>{{cms.nav_older_label}}</span>{{post.older.title}}</a>{{/if}}
@@ -327,6 +354,7 @@ HTML, '{{#if post.datetime}}<meta property="article:published_time" content="{{p
 .post-article__body,
 .post-article__tax,
 .post-nav,
+.post-series,
 .post-related { max-width: var(--post-measure); margin-left: auto; margin-right: auto; }
 .post-article__back { margin-bottom: 1.5rem; font-size: .92rem; }
 .post-article__back a { text-decoration: none; }
@@ -341,6 +369,11 @@ HTML, '{{#if post.datetime}}<meta property="article:published_time" content="{{p
 .post-nav__link { display: flex; flex-direction: column; gap: .2rem; text-decoration: none; max-width: 48%; }
 .post-nav__link span { color: var(--color-muted); font-size: .85rem; }
 .post-nav__link--newer { margin-left: auto; text-align: right; }
+.post-series { margin-bottom: 1.75rem; padding: 1rem 1.25rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.post-series__label { margin: 0 0 .5rem; font-weight: 600; }
+.post-series__parts { margin: 0; padding-left: 1.25rem; display: grid; gap: .25rem; font-size: .95rem; }
+.post-series__parts .is-current { font-weight: 600; }
+.post-nav--series { border-top: 0; padding-top: 0; margin-top: 2rem; }
 .post-related { margin-top: 2.5rem; }
 .post-related h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
 .post-related ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
@@ -363,9 +396,10 @@ CSS;
       {{#if cms.list_show_search}}<form class="post-list__search" role="search" data-cms-search hidden><input type="search" name="q" placeholder="{{cms.list_search_label}}" aria-label="{{cms.list_search_label}}"></form>{{/if}}
       <div class="post-list__items" data-cms-posts="{{listing.json}}" data-cms-tag="{{listing.tag}}" data-cms-category="{{listing.category}}" data-cms-page-size="{{cms.list_page_size}}">
         {{#each posts}}
-        <article class="post-list__item">
+        <article class="post-list__item{{#if pinned}} is-pinned{{/if}}">
           {{#if cms.list_show_image}}{{#if image}}<a class="post-list__media" href="{{href}}"><img src="{{image}}" alt=""></a>{{/if}}{{/if}}
           <div class="post-list__text">
+            {{#if pinned}}{{#if cms.list_pinned_label}}<p class="post-list__pinned">{{cms.list_pinned_label}}</p>{{/if}}{{/if}}
             <h2><a href="{{href}}">{{title}}</a></h2>
             {{#if cms.list_show_date}}{{#if date}}<p class="post-list__date"><time datetime="{{datetime}}">{{date}}</time></p>{{/if}}{{/if}}
             {{#if cms.list_show_reading_time}}<p class="post-list__reading">{{reading_time}}</p>{{/if}}
@@ -382,6 +416,7 @@ CSS;
         <article class="post-list__item">
           {{#if cms.list_show_image}}<a class="post-list__media" data-cms-field="image"><img alt=""></a>{{/if}}
           <div class="post-list__text">
+            {{#if cms.list_pinned_label}}<p class="post-list__pinned" data-cms-field="pinned">{{cms.list_pinned_label}}</p>{{/if}}
             <h2><a data-cms-field="title"></a></h2>
             {{#if cms.list_show_date}}<p class="post-list__date" data-cms-field="date"><time></time></p>{{/if}}
             {{#if cms.list_show_reading_time}}<p class="post-list__reading" data-cms-field="reading_time"></p>{{/if}}
@@ -408,6 +443,7 @@ HTML, '{{#if listing.is_term}}<link rel="alternate" type="application/rss+xml" t
 .post-list__item p { margin: 0 0 .25rem; color: var(--color-muted); }
 .post-list__media { display: block; }
 .post-list__media img { display: block; width: 100%; border-radius: var(--radius-md); object-fit: cover; }
+.post-list__item .post-list__pinned { margin: 0 0 .3rem; font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--color-accent, inherit); }
 .post-list__empty { color: var(--color-muted); }
 .post-list__more { margin: 1.75rem 0 0; text-align: center; }
 .post-list__feed { margin: 1.75rem 0 0; font-size: .85rem; }
@@ -530,6 +566,9 @@ CSS;
     text(item, 'reading_time', post.reading_time);
     text(item, 'author', post.author);
     text(item, 'excerpt', post.excerpt);
+    var pinned = field(item, 'pinned');
+    if (pinned && !post.pinned) pinned.remove();
+    if (post.pinned) item.classList.add('is-pinned');
     return item;
   };
   var render = function () {

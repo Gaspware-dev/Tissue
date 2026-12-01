@@ -62,10 +62,14 @@ function wirePagePanel(sneeze, root) {
 
 function wireWorkspace(sneeze, root, editors) {
   const status = root.querySelector('#cms-status');
+  const $ = (selector) => root.querySelector(selector);
   const posts = [];
+  let trash = [];
+  let trashCount = 0;
   let sources = [];
   let mediaPick = null;
   let body = null;
+  let me = {};
 
   const note = (message, isError = false) => {
     if (status) status.textContent = message || '';
@@ -91,7 +95,7 @@ function wireWorkspace(sneeze, root, editors) {
     if (name === 'design' && design) design.open();
   };
 
-  root.querySelector('#cms-tabs')?.addEventListener('click', (event) => {
+  $('#cms-tabs')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-cms-tab]');
     if (!button || button.hidden) return;
     showTab(button.dataset.cmsTab);
@@ -110,83 +114,151 @@ function wireWorkspace(sneeze, root, editors) {
     });
   };
 
-  const renderPosts = () => {
-    const list = root.querySelector('#cms-post-list');
-    if (!list) return;
-    list.innerHTML = '';
+  // ---------------------------------------------------------------- post list
+
+  let filter = 'all';
+  let search = '';
+  const selected = new Set();
+  const isScheduled = (post) => post.status === 'published' && !!post.scheduled;
+  const isLive = (post) => post.status === 'published' && !post.scheduled;
+  const FILTERS = {
+    all: () => true,
+    published: isLive,
+    scheduled: isScheduled,
+    draft: (post) => post.status !== 'published',
+    pinned: (post) => !!post.pinned,
+  };
+  const matchesSearch = (post) => {
+    if (!search) return true;
+    const hay = [post.title, post.slug, post.series, ...(post.tags || []), ...(post.categories || []), post.author_name]
+      .join(' ').toLowerCase();
+    return search.split(/\s+/).every((word) => hay.includes(word));
+  };
+  const visibleRows = () => (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch);
+
+  const statusLabel = (post) => {
+    if (filter === 'trash') return `In trash, deleted ${formatDay(post.purge_at)}`;
+    if (isScheduled(post)) return `Scheduled for ${formatWhen(post.published_at)}`;
+    return post.status === 'published' ? 'Published' : 'Draft';
+  };
+
+  const renderCounts = () => {
+    const counts = {
+      all: posts.length,
+      published: posts.filter(isLive).length,
+      scheduled: posts.filter(isScheduled).length,
+      draft: posts.filter(FILTERS.draft).length,
+      pinned: posts.filter(FILTERS.pinned).length,
+      trash: trashCount,
+    };
+    root.querySelectorAll('[data-count]').forEach((el) => {
+      const n = counts[el.dataset.count] || 0;
+      el.textContent = n ? String(n) : '';
+    });
+    const terms = new Set();
+    const series = new Set();
     posts.forEach((post) => {
-      const li = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'event';
-      const state = post.scheduled ? `Scheduled for ${formatWhen(post.published_at)}` : post.status;
-      button.innerHTML = `<div class="event__details"><h3>${escapeHtml(post.title)}</h3><p>${escapeHtml(state)} · ${escapeHtml(post.slug)}</p></div>`;
-      button.addEventListener('click', () => openPost(post));
-      li.appendChild(button);
-      list.appendChild(li);
+      (post.categories || []).forEach((name) => terms.add(name));
+      (post.tags || []).forEach((name) => terms.add(name));
+      if (post.series) series.add(post.series);
     });
+    fillDatalist($('#cms-term-list'), [...terms, ...series]);
+    fillDatalist($('#cms-series-list'), [...series]);
   };
 
-  const fillPost = (post) => {
-    root.querySelector('#cms-post-id').value = post.id || '';
-    root.querySelector('#cms-post-title').value = post.title || '';
-    root.querySelector('#cms-post-slug').value = post.slug || '';
-    root.querySelector('#cms-post-status').value = post.status || 'draft';
-    body.set(post.body_editor ?? post.body_html ?? '');
-    root.querySelector('#cms-post-excerpt').value = post.excerpt || '';
-    root.querySelector('#cms-post-featured').value = post.featured_image || '';
-    root.querySelector('#cms-post-author-name').value = post.author_name || '';
-    root.querySelector('#cms-post-author-url').value = post.author_url || '';
-    root.querySelector('#cms-post-categories').value = (post.categories || []).join(', ');
-    root.querySelector('#cms-post-tags').value = (post.tags || []).join(', ');
-    root.querySelector('#cms-post-published-at').value = toLocalInput(post.published_at);
-    root.querySelector('#cms-post-seo-title').value = post.seo_title || '';
-    root.querySelector('#cms-post-seo-description').value = post.seo_description || '';
-    root.querySelector('#cms-post-og-image').value = post.og_image || '';
-    root.querySelector('#cms-post-canonical').value = post.canonical_url || '';
-    root.querySelector('#cms-post-robots').value = post.robots || 'index,follow';
-    updateScheduleNote();
+  const BULK_ACTIONS = [
+    ['', 'Bulk action…'],
+    ['publish', 'Publish'],
+    ['unpublish', 'Unpublish (back to draft)'],
+    ['pin', 'Pin to the top'],
+    ['unpin', 'Unpin'],
+    ['add_tag', 'Add a tag…'],
+    ['remove_tag', 'Remove a tag…'],
+    ['add_category', 'Add a category…'],
+    ['set_category', 'Set the category…'],
+    ['set_series', 'Put in a series…'],
+    ['trash', 'Move to trash'],
+  ];
+  const TRASH_ACTIONS = [
+    ['', 'Bulk action…'],
+    ['restore', 'Restore as drafts'],
+    ['purge', 'Delete for good'],
+  ];
+  const NEEDS_VALUE = {
+    add_tag: 'Tag', remove_tag: 'Tag', add_category: 'Category', set_category: 'Category', set_series: 'Series name (empty takes them out)',
   };
 
-  // The list leaves out the body, so load the post with images the editor can show.
-  const openPost = async (post) => {
-    try {
-      const data = await call(`posts?id=${encodeURIComponent(post.id)}`);
-      fillPost(data.post || post);
-    } catch (error) {
-      note(error.message || 'Could not open the post', true);
+  const renderBulk = () => {
+    const bar = $('#cms-bulk');
+    const actions = $('#cms-bulk-action');
+    const ids = visibleRows().map((post) => Number(post.id));
+    [...selected].forEach((id) => { if (!ids.includes(id)) selected.delete(id); });
+    bar.hidden = selected.size === 0;
+    $('#cms-bulk-count').textContent = `${selected.size} selected`;
+    const wanted = filter === 'trash' ? TRASH_ACTIONS : BULK_ACTIONS;
+    if (actions.dataset.mode !== (filter === 'trash' ? 'trash' : 'posts')) {
+      actions.dataset.mode = filter === 'trash' ? 'trash' : 'posts';
+      actions.innerHTML = wanted.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join('');
+      updateBulkValue();
     }
+    const all = $('#cms-select-all');
+    all.checked = ids.length > 0 && ids.every((id) => selected.has(id));
+    all.indeterminate = !all.checked && ids.some((id) => selected.has(id));
   };
 
-  const scheduleNote = root.querySelector('#cms-post-schedule-note');
-  const updateScheduleNote = () => {
-    if (!scheduleNote) return;
-    const value = root.querySelector('#cms-post-published-at').value;
-    const status = root.querySelector('#cms-post-status').value;
-    const when = value ? new Date(value) : null;
-    if (when && !Number.isNaN(when.getTime()) && when.getTime() > Date.now()) {
-      scheduleNote.textContent = status === 'published'
-        ? `Scheduled. The post goes live at ${formatWhen(value)} if a cron job runs Sneeze, otherwise the next time someone uses the studio after that.`
-        : 'This date is in the future. Set the status to Published to schedule the post.';
-    } else {
-      scheduleNote.textContent = 'Leave empty to use the time you publish. Pick a future time to schedule the post.';
-    }
-  };
-  root.querySelector('#cms-post-published-at')?.addEventListener('input', updateScheduleNote);
-  root.querySelector('#cms-post-status')?.addEventListener('change', updateScheduleNote);
+  function updateBulkValue() {
+    const action = $('#cms-bulk-action').value;
+    const input = $('#cms-bulk-value');
+    input.hidden = !NEEDS_VALUE[action];
+    input.placeholder = NEEDS_VALUE[action] || '';
+    input.setAttribute('list', action === 'set_series' ? 'cms-series-list' : 'cms-term-list');
+  }
 
-  const blankPost = () => {
-    fillPost({
-      status: 'draft',
-      robots: 'index,follow',
-      categories: [],
-      tags: [],
+  const renderPosts = () => {
+    const list = $('#cms-post-list');
+    if (!list) return;
+    const rows = visibleRows();
+    list.innerHTML = '';
+    rows.forEach((post) => {
+      const tr = document.createElement('tr');
+      const id = Number(post.id);
+      tr.className = selected.has(id) ? 'is-selected' : '';
+      const badges = [];
+      if (post.pinned) badges.push('<span class="cms-badge cms-badge--pin">Pinned</span>');
+      if (post.series) badges.push(`<span class="cms-badge">${escapeHtml(post.series)}</span>`);
+      if (filter !== 'trash' && localDraft(id)) badges.push('<span class="cms-badge cms-badge--warn" title="Edits that were not saved are kept in this browser">Unsaved edits</span>');
+      const terms = [...(post.categories || []), ...(post.tags || []).map((tag) => `#${tag}`)].join(', ');
+      const title = filter === 'trash'
+        ? `<span class="cms-table__title">${escapeHtml(post.title || '(no title)')}</span>`
+        : `<button type="button" class="cms-table__title" data-open="${id}">${escapeHtml(post.title || '(no title)')}</button>`;
+      const actions = filter === 'trash'
+        ? `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-restore="${id}">Restore</button><button type="button" class="btn btn--ghost btn--sm" data-purge="${id}">Delete for good</button></span>`
+        : '';
+      tr.innerHTML = `<td class="cms-table__check"><input type="checkbox" data-select="${id}" aria-label="Select ${escapeHtml(post.title)}"${selected.has(id) ? ' checked' : ''}></td>`
+        + `<td>${title}${badges.length ? `<span class="cms-badges">${badges.join('')}</span>` : ''}${actions}</td>`
+        + `<td class="cms-table__status cms-status--${filter === 'trash' ? 'trash' : (isScheduled(post) ? 'scheduled' : post.status)}">${escapeHtml(statusLabel(post))}</td>`
+        + `<td class="cms-table__hide-sm muted">${escapeHtml(terms)}</td>`
+        + `<td class="muted">${escapeHtml(formatDay(filter === 'trash' ? post.trashed_at : (post.published_at || post.updated_at)))}</td>`;
+      list.appendChild(tr);
     });
+    const empty = $('#cms-post-empty');
+    empty.hidden = rows.length > 0;
+    empty.textContent = search ? 'No posts match the search.' : (filter === 'trash' ? 'The trash is empty.' : 'No posts here yet.');
+    $('#cms-trash-note').hidden = filter !== 'trash';
+    $('#cms-empty-trash').hidden = trash.length === 0;
+    renderCounts();
+    renderBulk();
+  };
+
+  const loadTrash = async () => {
+    const data = await call('posts/trash');
+    trash = data.posts || [];
+    trashCount = trash.length;
   };
 
   const loadFound = async () => {
-    const box = root.querySelector('#cms-found');
-    const list = root.querySelector('#cms-found-list');
+    const box = $('#cms-found');
+    const list = $('#cms-found-list');
     if (!box || !list) return;
     const data = await call('posts/files');
     const files = data.files || [];
@@ -202,12 +274,544 @@ function wireWorkspace(sneeze, root, editors) {
   const loadPosts = async () => {
     const data = await call('posts');
     posts.splice(0, posts.length, ...(data.posts || []));
+    trashCount = Number(data.trash_count || 0);
+    if (filter === 'trash') await loadTrash();
     renderPosts();
     loadFound().catch(() => {});
   };
 
+  $('#cms-post-filter')?.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-filter]');
+    if (!button) return;
+    filter = button.dataset.filter;
+    root.querySelectorAll('#cms-post-filter [data-filter]').forEach((el) => el.classList.toggle('is-active', el === button));
+    selected.clear();
+    if (filter === 'trash') {
+      try {
+        await loadTrash();
+      } catch (error) {
+        note(error.message || 'Could not load the trash', true);
+      }
+    }
+    renderPosts();
+  });
+
+  $('#cms-post-search')?.addEventListener('input', (event) => {
+    search = event.target.value.trim().toLowerCase();
+    renderPosts();
+  });
+
+  $('#cms-post-list')?.addEventListener('change', (event) => {
+    const box = event.target.closest('[data-select]');
+    if (!box) return;
+    const id = Number(box.dataset.select);
+    if (box.checked) selected.add(id);
+    else selected.delete(id);
+    box.closest('tr')?.classList.toggle('is-selected', box.checked);
+    renderBulk();
+  });
+
+  $('#cms-select-all')?.addEventListener('change', (event) => {
+    visibleRows().forEach((post) => {
+      if (event.target.checked) selected.add(Number(post.id));
+      else selected.delete(Number(post.id));
+    });
+    renderPosts();
+  });
+
+  $('#cms-bulk-action')?.addEventListener('change', updateBulkValue);
+  $('#cms-bulk-clear')?.addEventListener('click', () => {
+    selected.clear();
+    renderPosts();
+  });
+
+  $('#cms-bulk-apply')?.addEventListener('click', async () => {
+    const action = $('#cms-bulk-action').value;
+    const value = $('#cms-bulk-value').value.trim();
+    if (!action) {
+      note('Pick an action first', true);
+      return;
+    }
+    if (NEEDS_VALUE[action] && !value && action !== 'set_series') {
+      note(`Type a ${NEEDS_VALUE[action].toLowerCase()} first`, true);
+      $('#cms-bulk-value').focus();
+      return;
+    }
+    const ids = [...selected];
+    if (action === 'purge' && !window.confirm(`Delete ${ids.length === 1 ? 'this post' : `these ${ids.length} posts`} for good? This cannot be undone.`)) return;
+    try {
+      const data = await call('posts/bulk', { method: 'POST', body: JSON.stringify({ ids, action, value }) });
+      selected.clear();
+      $('#cms-bulk-value').value = '';
+      if (filter === 'trash') await loadTrash();
+      await loadPosts();
+      const n = data.changed || 0;
+      const what = `${n} ${n === 1 ? 'post' : 'posts'}`;
+      const done = {
+        publish: `Published ${what}`,
+        unpublish: `${what} set back to draft${data.published ? ' and taken off the site' : ''}`,
+        trash: `Moved ${what} to the trash. Publish posts to take them off the site.`,
+        restore: `Restored ${what} as drafts`,
+        purge: `Deleted ${what} for good`,
+      }[action] || `Updated ${what}. Publish posts to update the site.`;
+      note(n ? done : 'Nothing to change');
+    } catch (error) {
+      note(error.message || 'Bulk action failed', true);
+    }
+  });
+
+  $('#cms-post-list')?.addEventListener('click', async (event) => {
+    const open = event.target.closest('[data-open]');
+    if (open) {
+      openEditor(Number(open.dataset.open));
+      return;
+    }
+    const restore = event.target.closest('[data-restore]');
+    const purge = event.target.closest('[data-purge]');
+    try {
+      if (restore) {
+        const data = await call('posts/restore', { method: 'POST', body: JSON.stringify({ id: Number(restore.dataset.restore) }) });
+        await loadTrash();
+        await loadPosts();
+        note(`Restored “${data.post?.title || ''}” as a draft`);
+      } else if (purge) {
+        if (!window.confirm('Delete this post for good? This cannot be undone.')) return;
+        await call(`posts/trash?id=${encodeURIComponent(purge.dataset.purge)}`, { method: 'DELETE' });
+        await loadTrash();
+        await loadPosts();
+        note('Post deleted for good');
+      }
+    } catch (error) {
+      note(error.message || 'That did not work', true);
+    }
+  });
+
+  $('#cms-empty-trash')?.addEventListener('click', async () => {
+    if (!window.confirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`)) return;
+    try {
+      await call('posts/trash?all=1', { method: 'DELETE' });
+      await loadTrash();
+      await loadPosts();
+      note('Trash emptied');
+    } catch (error) {
+      note(error.message || 'Could not empty the trash', true);
+    }
+  });
+
+  $('#cms-publish-posts')?.addEventListener('click', async () => {
+    try {
+      const data = await call('posts/publish', { method: 'POST', body: '{}' });
+      note(`Published ${data.posts?.length || 0} posts`);
+      loadFound().catch(() => {});
+    } catch (error) {
+      note(error.message || 'Publish failed', true);
+    }
+  });
+
+  // ---------------------------------------------------------------- post editor
+
+  const form = $('#cms-post-form');
+  const listView = $('#cms-list-view');
+  const tabs = $('#cms-tabs');
+  const titleInput = $('#cms-post-title');
+  const saved = $('#cms-editor-saved');
+  let current = null; // the post as last loaded or saved
+  let baseline = '';
+  let dirty = false;
+  let autosaveTimer = 0;
+  let revisions = [];
+
+  // Unsaved edits are kept in this browser, per post, until the post is saved.
+  const draftKey = (id) => `tissue-cms:draft:${window.location.host}:${sneeze.plugin.id}:${id || 'new'}`;
+  function localDraft(id) {
+    try {
+      const raw = window.localStorage.getItem(draftKey(id));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+  const storeDraft = (id, value) => {
+    try {
+      if (value) window.localStorage.setItem(draftKey(id), JSON.stringify(value));
+      else window.localStorage.removeItem(draftKey(id));
+    } catch {
+      // Private windows and full storage: autosave is a convenience, saving still works.
+    }
+  };
+
+  const formPayload = () => {
+    const id = $('#cms-post-id').value;
+    const payload = {
+      title: titleInput.value.replace(/\s*\n\s*/g, ' ').trim(),
+      slug: $('#cms-post-slug').value,
+      status: $('#cms-post-status').value,
+      body_html: body.get(),
+      excerpt: $('#cms-post-excerpt').value,
+      featured_image: $('#cms-post-featured').value,
+      author_name: $('#cms-post-author-name').value,
+      author_url: $('#cms-post-author-url').value,
+      categories: $('#cms-post-categories').value,
+      tags: $('#cms-post-tags').value,
+      series: $('#cms-post-series').value,
+      pinned: $('#cms-post-pinned').checked,
+      published_at: $('#cms-post-published-at').value || null,
+      seo_title: $('#cms-post-seo-title').value,
+      seo_description: $('#cms-post-seo-description').value,
+      og_image: $('#cms-post-og-image').value,
+      canonical_url: $('#cms-post-canonical').value,
+      robots: $('#cms-post-robots').value,
+    };
+    if (id) payload.id = Number(id);
+    return payload;
+  };
+  const snapshot = () => JSON.stringify(formPayload());
+
+  const fillPost = (post) => {
+    $('#cms-post-id').value = post.id || '';
+    titleInput.value = post.title || '';
+    $('#cms-post-slug').value = post.slug || '';
+    $('#cms-post-status').value = post.status || 'draft';
+    body.set(post.body_editor ?? post.body_html ?? '');
+    $('#cms-post-excerpt').value = post.excerpt || '';
+    $('#cms-post-featured').value = post.featured_image || '';
+    $('#cms-post-author-name').value = post.author_name || '';
+    $('#cms-post-author-url').value = post.author_url || '';
+    $('#cms-post-categories').value = (post.categories || []).join(', ');
+    $('#cms-post-tags').value = (post.tags || []).join(', ');
+    $('#cms-post-series').value = post.series || '';
+    $('#cms-post-pinned').checked = !!post.pinned;
+    $('#cms-post-published-at').value = toLocalInput(post.published_at);
+    $('#cms-post-seo-title').value = post.seo_title && post.seo_title !== post.title ? post.seo_title : '';
+    $('#cms-post-seo-description').value = post.seo_description && post.seo_description !== post.excerpt ? post.seo_description : '';
+    $('#cms-post-og-image').value = post.og_image && post.og_image !== post.featured_image ? post.og_image : '';
+    $('#cms-post-canonical').value = post.canonical_url || '';
+    $('#cms-post-robots').value = post.robots || 'index,follow';
+    setFeaturedPreview(post.featured_preview || '');
+    refreshSide();
+  };
+
+  const setBaseline = () => {
+    baseline = snapshot();
+    dirty = false;
+    renderSaved();
+  };
+
+  function renderSaved() {
+    if (!saved) return;
+    if (dirty) {
+      saved.textContent = 'Unsaved changes, kept in this browser';
+    } else if (current?.updated_at) {
+      saved.textContent = `Saved ${formatWhen(current.updated_at)}${current.updated_by ? ` by ${current.updated_by}` : ''}`;
+    } else {
+      saved.textContent = 'Not saved yet';
+    }
+    saved.classList.toggle('is-dirty', dirty);
+  }
+
+  const autosave = () => {
+    clearTimeout(autosaveTimer);
+    const id = Number($('#cms-post-id').value || 0);
+    const now = snapshot();
+    dirty = now !== baseline;
+    storeDraft(id, dirty ? { payload: JSON.parse(now), at: new Date().toISOString(), base: current?.updated_at || null } : null);
+    renderSaved();
+  };
+  const changed = () => {
+    if (form.hidden) return;
+    refreshSide();
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(autosave, 800);
+  };
+  form.addEventListener('input', changed);
+  form.addEventListener('change', changed);
+  window.addEventListener('beforeunload', () => {
+    if (!form.hidden) autosave();
+  });
+
+  const showDraftBanner = (draft) => {
+    const banner = $('#cms-draft-banner');
+    if (!draft) {
+      banner.hidden = true;
+      return;
+    }
+    const newer = current?.updated_at && draft.base && draft.base !== current.updated_at;
+    $('#cms-draft-text').textContent = `This browser has edits from ${formatWhen(draft.at)} that were not saved.`
+      + (newer ? ' The post was saved again since then, so restoring them replaces that version in the editor.' : '');
+    banner.hidden = false;
+    banner.dataset.draft = JSON.stringify(draft.payload);
+  };
+
+  $('#cms-draft-restore')?.addEventListener('click', () => {
+    const banner = $('#cms-draft-banner');
+    let payload = null;
+    try {
+      payload = JSON.parse(banner.dataset.draft || 'null');
+    } catch {
+      payload = null;
+    }
+    banner.hidden = true;
+    if (!payload) return;
+    fillPost({
+      ...current,
+      ...payload,
+      id: current?.id || '',
+      body_editor: payload.body_html,
+      categories: splitList(payload.categories),
+      tags: splitList(payload.tags),
+      featured_preview: payload.featured_image === current?.featured_image ? current?.featured_preview : '',
+    });
+    autosave();
+    note('Unsaved edits restored. Save to keep them.');
+  });
+  $('#cms-draft-discard')?.addEventListener('click', () => {
+    $('#cms-draft-banner').hidden = true;
+    storeDraft(Number($('#cms-post-id').value || 0), null);
+  });
+
+  // The editor is a page of its own: the list and the tabs step aside.
+  const showEditor = (on) => {
+    form.hidden = !on;
+    listView.hidden = on;
+    if (tabs) tabs.hidden = on;
+    root.classList.toggle('cms-is-editing', on);
+    try {
+      const url = new URL(window.location.href);
+      url.hash = on ? (current?.id ? `post-${current.id}` : 'new-post') : '';
+      window.history.replaceState(window.history.state, '', url.href.replace(/#$/, ''));
+    } catch {
+      // The address is a convenience.
+    }
+  };
+
+  const openEditor = async (id) => {
+    if (!form.hidden && dirty) autosave();
+    let post = { status: 'draft', robots: 'index,follow', categories: [], tags: [], author_name: me.username || '' };
+    if (id) {
+      try {
+        post = (await call(`posts?id=${encodeURIComponent(id)}`)).post || post;
+      } catch (error) {
+        note(error.message || 'Could not open the post', true);
+        return;
+      }
+    }
+    current = id ? post : null;
+    showTab('posts');
+    showEditor(true);
+    fillPost(post);
+    setBaseline();
+    showDraftBanner(localDraft(id || 0));
+    loadRevisions();
+    window.scrollTo?.({ top: 0 });
+    if (!id) titleInput.focus();
+    autoGrow();
+  };
+
+  const closeEditor = async () => {
+    if (dirty) autosave();
+    clearTimeout(autosaveTimer);
+    current = null;
+    showEditor(false);
+    await loadPosts().catch((error) => note(error.message || 'Could not load posts', true));
+  };
+
+  $('#cms-new-post')?.addEventListener('click', () => openEditor(0));
+  $('#cms-editor-back')?.addEventListener('click', closeEditor);
+
+  const save = async (publish) => {
+    const payload = formPayload();
+    if (!payload.title) {
+      note('Give the post a title first', true);
+      titleInput.focus();
+      return;
+    }
+    if (publish) payload.status = 'published';
+    const wasNew = !payload.id;
+    try {
+      const data = await call('posts', { method: 'POST', body: JSON.stringify(payload) });
+      storeDraft(wasNew ? 0 : payload.id, null);
+      current = data.post;
+      let message = data.post.scheduled ? `Saved and scheduled for ${formatWhen(data.post.published_at)}` : 'Post saved';
+      if (publish && !data.post.scheduled) {
+        const published = await call('posts/publish', { method: 'POST', body: '{}' });
+        current = (await call(`posts?id=${encodeURIComponent(data.post.id)}`)).post || current;
+        message = `Saved and published${published.pages_republished ? `, with ${published.pages_republished} pages that list posts` : ''}`;
+      }
+      fillPost(current);
+      setBaseline();
+      $('#cms-draft-banner').hidden = true;
+      if (wasNew) showEditor(true);
+      loadRevisions();
+      loadPosts().catch(() => {});
+      note(message);
+    } catch (error) {
+      note(error.message || 'Save failed', true);
+    }
+  };
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    save(false);
+  });
+  $('#cms-save-publish')?.addEventListener('click', () => save(true));
+  form.addEventListener('keydown', (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      save(false);
+    }
+  });
+
+  $('#cms-delete-post')?.addEventListener('click', async () => {
+    const id = $('#cms-post-id').value;
+    if (!id) {
+      storeDraft(0, null);
+      await closeEditor();
+      return;
+    }
+    if (!window.confirm('Move this post to the trash? You can restore it for 30 days.')) return;
+    try {
+      await call(`posts?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      storeDraft(Number(id), null);
+      dirty = false;
+      await closeEditor();
+      note(current?.status === 'published' ? 'Moved to the trash. Publish posts to take it off the site.' : 'Moved to the trash');
+    } catch (error) {
+      note(error.message || 'Could not move it to the trash', true);
+    }
+  });
+
+  // The title grows with its text, like a heading.
+  function autoGrow() {
+    titleInput.style.height = 'auto';
+    titleInput.style.height = `${titleInput.scrollHeight}px`;
+  }
+  titleInput.addEventListener('input', autoGrow);
+  titleInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      body.focus?.();
+    }
+  });
+
+  // The sidebar notes that follow the form: status, address, schedule, series, SEO snippet.
+  const postsBase = () => String(me.posts_url || '/posts.html').replace(/posts\.html$/, '');
+  function refreshSide() {
+    const payload = formPayload();
+    const id = Number(payload.id || 0);
+    const when = payload.published_at ? new Date(payload.published_at) : null;
+    const future = when && !Number.isNaN(when.getTime()) && when.getTime() > Date.now();
+    const state = $('#cms-editor-state');
+    const live = payload.status === 'published' && !future;
+    state.textContent = payload.status === 'published' ? (future ? 'Scheduled' : 'Published') : 'Draft';
+    state.className = `cms-pill cms-pill--${payload.status === 'published' ? (future ? 'scheduled' : 'published') : 'draft'}`;
+    $('#cms-save-publish').textContent = live && current?.status === 'published' ? 'Save and update site' : (future ? 'Save and schedule' : 'Save and publish');
+
+    const scheduleNote = $('#cms-post-schedule-note');
+    if (future) {
+      scheduleNote.textContent = payload.status === 'published'
+        ? `Scheduled. The post goes live at ${formatWhen(payload.published_at)} if a cron job runs Sneeze, otherwise the next time someone uses the studio after that.`
+        : 'This date is in the future. Publish to schedule the post.';
+    } else {
+      scheduleNote.textContent = 'Leave empty to use the time you publish. Pick a future time to schedule the post.';
+    }
+
+    const address = $('#cms-post-address');
+    const file = current?.file;
+    if (file && current?.address) {
+      address.innerHTML = `<a href="${escapeHtml(current.address)}" target="_blank" rel="noopener">${escapeHtml(current.address)}</a>`;
+    } else {
+      const sample = `${slugify(payload.title) || 'title'}-${(payload.published_at || new Date().toISOString()).slice(0, 16).replace('T', '-').replace(/:/g, '').replace(/-(\d{4})$/, '-$1')}`;
+      address.textContent = `Gets its address when it first goes live: ${postsBase()}posts/${sample}.html`;
+    }
+
+    const seriesNote = $('#cms-series-note');
+    const series = payload.series.trim();
+    if (series) {
+      const key = slugify(series);
+      const parts = posts.filter((post) => isLive(post) && Number(post.id) !== id && slugify(post.series || '') === key);
+      const mine = { id, published_at: payload.published_at || new Date().toISOString().replace('T', ' ') };
+      const ordered = [...parts, mine].sort((a, b) => String(a.published_at || '').localeCompare(String(b.published_at || '').replace('T', ' ')));
+      const n = ordered.indexOf(mine) + 1;
+      seriesNote.textContent = parts.length
+        ? `${live ? 'This is' : 'Once published, this will be'} part ${n} of ${ordered.length} in “${series}”, ordered by publish date.`
+        : `The first post in “${series}”. Give other posts the same series name to link them.`;
+    } else {
+      seriesNote.textContent = 'Posts with the same series name get “Part 1 of 3” and links between the parts, oldest first.';
+    }
+
+    $('#cms-clear-featured').hidden = !payload.featured_image;
+    $('#cms-snippet-title').textContent = payload.seo_title || payload.title || 'Title';
+    $('#cms-snippet-url').textContent = current?.address || `${postsBase()}posts/…`;
+    $('#cms-snippet-desc').textContent = payload.seo_description || payload.excerpt || 'Add an excerpt or a meta description to choose what search engines show here.';
+    root.querySelectorAll('[data-cms-count]').forEach((el) => {
+      const field = $(`#${el.dataset.cmsCount}`);
+      const length = (field?.value || '').length;
+      const max = Number(el.dataset.max || 0);
+      el.textContent = length ? `${length}/${max}` : '';
+      el.classList.toggle('is-over', length > max);
+    });
+    const text = htmlText(payload.body_html);
+    const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
+    $('#cms-word-count').textContent = words ? `${words} ${words === 1 ? 'word' : 'words'} · ${Math.max(1, Math.round(words / 220))} min read` : '';
+  }
+
+  // ---------------------------------------------------------------- revisions
+
+  const revisionList = $('#cms-revisions');
+  async function loadRevisions() {
+    const id = Number($('#cms-post-id').value || 0);
+    revisions = [];
+    $('#cms-revisions-box').hidden = !id;
+    if (!id) return;
+    try {
+      revisions = (await call(`posts/revisions?id=${id}`)).revisions || [];
+    } catch {
+      revisions = [];
+    }
+    $('#cms-revisions-count').textContent = revisions.length ? `(${revisions.length})` : '';
+    revisionList.innerHTML = revisions.length
+      ? revisions.map((rev, i) => `<li><button type="button" class="cms-revisions__item" data-rev="${i}"><strong>${escapeHtml(formatWhen(rev.saved_at))}</strong><span class="muted">${escapeHtml(rev.saved_by || '')}${rev.saved_by ? ' · ' : ''}${escapeHtml(rev.title || '')}</span></button></li>`).join('')
+      : '<li class="muted">No earlier versions yet. Each save keeps the one before it.</li>';
+  }
+
+  const revisionModal = $('#cms-revision-modal');
+  let openRevision = null;
+  revisionList?.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-rev]');
+    if (!item) return;
+    openRevision = revisions[Number(item.dataset.rev)] || null;
+    if (!openRevision) return;
+    $('#cms-revision-title').textContent = `Version from ${formatWhen(openRevision.saved_at)}${openRevision.saved_by ? ` by ${openRevision.saved_by}` : ''}`;
+    $('#cms-revision-body').innerHTML = revisionDiff(openRevision, formPayload());
+    revisionModal.hidden = false;
+  });
+  $('#cms-revision-close')?.addEventListener('click', () => { revisionModal.hidden = true; });
+  revisionModal?.addEventListener('click', (event) => {
+    if (event.target === revisionModal) revisionModal.hidden = true;
+  });
+  $('#cms-revision-restore')?.addEventListener('click', () => {
+    if (!openRevision) return;
+    // Content comes back; the status, date and pin stay as they are now.
+    const keep = formPayload();
+    fillPost({
+      ...current,
+      ...openRevision,
+      id: current?.id,
+      status: keep.status,
+      published_at: keep.published_at,
+      pinned: keep.pinned,
+      body_editor: openRevision.body_editor ?? openRevision.body_html,
+      featured_preview: openRevision.featured_image === current?.featured_image ? current?.featured_preview : '',
+    });
+    revisionModal.hidden = true;
+    autosave();
+    note('That version is in the editor. Save to keep it.');
+  });
+
+  // ---------------------------------------------------------------- sources
+
   const renderSources = () => {
-    const list = root.querySelector('#cms-source-list');
+    const list = $('#cms-source-list');
     if (!list) return;
     list.innerHTML = '';
     sources.forEach((source) => {
@@ -226,15 +830,15 @@ function wireWorkspace(sneeze, root, editors) {
   };
 
   const showRemoteFields = (builtin) => {
-    const remote = root.querySelector('#cms-source-remote');
-    const remove = root.querySelector('#cms-source-delete');
+    const remote = $('#cms-source-remote');
+    const remove = $('#cms-source-delete');
     if (remote) remote.hidden = builtin;
     if (remove) remove.hidden = builtin;
     if (!builtin) refreshMapping();
   };
 
   // The field mapping is JSON, so it gets the studio's code editor.
-  const mappingArea = root.querySelector('#cms-source-mapping');
+  const mappingArea = $('#cms-source-mapping');
   const mappingCm = editors && mappingArea ? editors.mountCodeEditor(mappingArea, 'js') : null;
   const setMapping = (value) => {
     if (editors && mappingArea) editors.setCodeValue(mappingArea, value);
@@ -246,17 +850,17 @@ function wireWorkspace(sneeze, root, editors) {
   }
 
   const selectSource = async (source) => {
-    root.querySelector('#cms-source-id').value = source.id;
-    root.querySelector('#cms-source-name').value = source.name || '';
+    $('#cms-source-id').value = source.id;
+    $('#cms-source-name').value = source.name || '';
     const builtin = source.adapter === 'builtin_posts';
     showRemoteFields(builtin);
-    root.querySelector('#cms-source-url').value = source.config?.url || '';
-    root.querySelector('#cms-source-list-path').value = source.config?.list_path || '';
-    root.querySelector('#cms-source-id-path').value = source.config?.id_path || 'id';
+    $('#cms-source-url').value = source.config?.url || '';
+    $('#cms-source-list-path').value = source.config?.list_path || '';
+    $('#cms-source-id-path').value = source.config?.id_path || 'id';
     setMapping(JSON.stringify(source.config?.mapping || {}, null, 2));
     const detail = await call(`sources?id=${encodeURIComponent(source.id)}`);
     const entries = detail.entries || [];
-    root.querySelector('#cms-entries').textContent = JSON.stringify(entries, null, 2);
+    $('#cms-entries').textContent = JSON.stringify(entries, null, 2);
   };
 
   const loadSources = async () => {
@@ -265,76 +869,13 @@ function wireWorkspace(sneeze, root, editors) {
     renderSources();
   };
 
-  root.querySelector('#cms-new-post')?.addEventListener('click', blankPost);
-
-  const formPayload = () => {
-    const id = root.querySelector('#cms-post-id').value;
-    const payload = {
-      title: root.querySelector('#cms-post-title').value,
-      slug: root.querySelector('#cms-post-slug').value,
-      status: root.querySelector('#cms-post-status').value,
-      body_html: body.get(),
-      excerpt: root.querySelector('#cms-post-excerpt').value,
-      featured_image: root.querySelector('#cms-post-featured').value,
-      author_name: root.querySelector('#cms-post-author-name').value,
-      author_url: root.querySelector('#cms-post-author-url').value,
-      categories: root.querySelector('#cms-post-categories').value,
-      tags: root.querySelector('#cms-post-tags').value,
-      published_at: root.querySelector('#cms-post-published-at').value || null,
-      seo_title: root.querySelector('#cms-post-seo-title').value,
-      seo_description: root.querySelector('#cms-post-seo-description').value,
-      og_image: root.querySelector('#cms-post-og-image').value,
-      canonical_url: root.querySelector('#cms-post-canonical').value,
-      robots: root.querySelector('#cms-post-robots').value,
-    };
-    if (id) payload.id = Number(id);
-    return payload;
-  };
-
-  root.querySelector('#cms-post-form')?.addEventListener('submit', async (event) => {
+  $('#cms-source-form')?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const payload = formPayload();
-    try {
-      const data = await call('posts', { method: 'POST', body: JSON.stringify(payload) });
-      fillPost(data.post);
-      await loadPosts();
-      note(data.post.scheduled ? `Post saved and scheduled for ${formatWhen(data.post.published_at)}` : 'Post saved');
-    } catch (error) {
-      note(error.message || 'Save failed', true);
-    }
-  });
-
-  root.querySelector('#cms-delete-post')?.addEventListener('click', async () => {
-    const id = root.querySelector('#cms-post-id').value;
-    if (!id) return;
-    if (!window.confirm('Delete this post?')) return;
-    try {
-      await call(`posts?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-      blankPost();
-      await loadPosts();
-      note('Post deleted');
-    } catch (error) {
-      note(error.message || 'Delete failed', true);
-    }
-  });
-
-  root.querySelector('#cms-publish-posts')?.addEventListener('click', async () => {
-    try {
-      const data = await call('posts/publish', { method: 'POST', body: '{}' });
-      note(`Published ${data.posts?.length || 0} posts`);
-      loadFound().catch(() => {});
-    } catch (error) {
-      note(error.message || 'Publish failed', true);
-    }
-  });
-
-  root.querySelector('#cms-source-form')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const id = root.querySelector('#cms-source-id').value;
-    const builtin = root.querySelector('#cms-source-remote')?.hidden;
+    const id = $('#cms-source-id').value;
+    const builtin = $('#cms-source-remote')?.hidden;
     let mapping = {};
     if (!builtin) {
-      const raw = root.querySelector('#cms-source-mapping').value.trim();
+      const raw = $('#cms-source-mapping').value.trim();
       if (raw) {
         try {
           mapping = JSON.parse(raw);
@@ -345,18 +886,18 @@ function wireWorkspace(sneeze, root, editors) {
       }
     }
     const payload = {
-      name: root.querySelector('#cms-source-name').value,
+      name: $('#cms-source-name').value,
       config: builtin ? {} : {
-        url: root.querySelector('#cms-source-url').value,
-        list_path: root.querySelector('#cms-source-list-path').value,
-        id_path: root.querySelector('#cms-source-id-path').value || 'id',
+        url: $('#cms-source-url').value,
+        list_path: $('#cms-source-list-path').value,
+        id_path: $('#cms-source-id-path').value || 'id',
         mapping,
       },
     };
     if (id) payload.id = Number(id);
     try {
       const data = await call('sources', { method: 'POST', body: JSON.stringify(payload) });
-      root.querySelector('#cms-source-id').value = data.source.id;
+      $('#cms-source-id').value = data.source.id;
       await loadSources();
       note('Source saved');
     } catch (error) {
@@ -364,31 +905,31 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
-  root.querySelector('#cms-source-sync')?.addEventListener('click', async () => {
-    const id = root.querySelector('#cms-source-id').value;
+  $('#cms-source-sync')?.addEventListener('click', async () => {
+    const id = $('#cms-source-id').value;
     if (!id) {
       note('Save a source first', true);
       return;
     }
     try {
       const data = await call('sources/sync', { method: 'POST', body: JSON.stringify({ id: Number(id) }) });
-      root.querySelector('#cms-entries').textContent = JSON.stringify(data.entries || [], null, 2);
+      $('#cms-entries').textContent = JSON.stringify(data.entries || [], null, 2);
       note(`Synced ${data.fetched} entries, applied to ${data.applied} blocks`);
     } catch (error) {
       note(error.message || 'Sync failed', true);
     }
   });
 
-  root.querySelector('#cms-source-delete')?.addEventListener('click', async () => {
-    const id = root.querySelector('#cms-source-id').value;
+  $('#cms-source-delete')?.addEventListener('click', async () => {
+    const id = $('#cms-source-id').value;
     if (!id) return;
     if (!window.confirm('Delete this source?')) return;
     try {
       await call(`sources?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-      root.querySelector('#cms-source-form').reset();
+      $('#cms-source-form').reset();
       setMapping('');
-      root.querySelector('#cms-source-id').value = '';
-      root.querySelector('#cms-entries').textContent = 'No source selected.';
+      $('#cms-source-id').value = '';
+      $('#cms-entries').textContent = 'No source selected.';
       showRemoteFields(false);
       await loadSources();
       note('Source deleted');
@@ -397,19 +938,21 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
+  // ---------------------------------------------------------------- media
+
   const closeMedia = () => {
-    const modal = root.querySelector('#cms-media');
+    const modal = $('#cms-media');
     if (modal) modal.hidden = true;
     mediaPick = null;
   };
 
-  root.querySelector('#cms-media-close')?.addEventListener('click', closeMedia);
+  $('#cms-media-close')?.addEventListener('click', closeMedia);
 
   // The studio library picker (Plugin API 3). Falls back to the plugin's own list.
   const legacyPick = () => new Promise((resolve) => {
     mediaPick = resolve;
-    const modal = root.querySelector('#cms-media');
-    const list = root.querySelector('#cms-media-list');
+    const modal = $('#cms-media');
+    const list = $('#cms-media-list');
     if (!modal || !list) {
       resolve(null);
       return;
@@ -486,27 +1029,52 @@ function wireWorkspace(sneeze, root, editors) {
   body = createBodyEditor(root, editors, {
     pick: insertFromLibrary,
     upload: insertUploaded,
+    change: changed,
   });
 
-  const wirePick = (buttonId, inputId) => {
-    root.querySelector(buttonId)?.addEventListener('click', async () => {
-      try {
-        const item = await pickImage();
-        if (item) root.querySelector(inputId).value = mediaPath(item);
-      } catch (error) {
-        note(error.message || 'Media unavailable', true);
-      }
-    });
+  function setFeaturedPreview(src) {
+    const figure = $('#cms-featured-figure');
+    const img = $('#cms-featured-preview');
+    const path = $('#cms-post-featured').value.trim();
+    const url = src || (/^(https?:|data:|\/)/i.test(path) ? path : '');
+    figure.hidden = !url;
+    if (url) img.src = url;
+    else img.removeAttribute('src');
+  }
+  const setFeatured = (item) => {
+    $('#cms-post-featured').value = mediaPath(item);
+    setFeaturedPreview(item ? imageSrc(item) : '');
+    changed();
   };
-  wirePick('#cms-pick-featured', '#cms-post-featured');
-  wirePick('#cms-pick-og', '#cms-post-og-image');
 
-  const featuredFile = root.querySelector('#cms-upload-featured-file');
-  root.querySelector('#cms-upload-featured')?.addEventListener('click', () => featuredFile?.click());
+  $('#cms-pick-featured')?.addEventListener('click', async () => {
+    try {
+      const item = await pickImage();
+      if (item) setFeatured(item);
+    } catch (error) {
+      note(error.message || 'Media unavailable', true);
+    }
+  });
+  $('#cms-clear-featured')?.addEventListener('click', () => setFeatured(null));
+  $('#cms-post-featured')?.addEventListener('change', () => setFeaturedPreview(''));
+  $('#cms-pick-og')?.addEventListener('click', async () => {
+    try {
+      const item = await pickImage();
+      if (item) {
+        $('#cms-post-og-image').value = mediaPath(item);
+        changed();
+      }
+    } catch (error) {
+      note(error.message || 'Media unavailable', true);
+    }
+  });
+
+  const featuredFile = $('#cms-upload-featured-file');
+  $('#cms-upload-featured')?.addEventListener('click', () => featuredFile?.click());
   featuredFile?.addEventListener('change', async () => {
     try {
       const [item] = await uploadImages(featuredFile.files);
-      if (item) root.querySelector('#cms-post-featured').value = mediaPath(item);
+      if (item) setFeatured(item);
     } catch (error) {
       note(error.message || 'Upload failed', true);
     } finally {
@@ -514,9 +1082,9 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
-  root.querySelector('#cms-insert-image')?.addEventListener('click', insertFromLibrary);
-  const bodyFile = root.querySelector('#cms-upload-image-file');
-  root.querySelector('#cms-upload-image')?.addEventListener('click', () => {
+  $('#cms-insert-image')?.addEventListener('click', insertFromLibrary);
+  const bodyFile = $('#cms-upload-image-file');
+  $('#cms-upload-image')?.addEventListener('click', () => {
     bodyFile.dataset.range = JSON.stringify(body.range() || null);
     bodyFile?.click();
   });
@@ -533,17 +1101,22 @@ function wireWorkspace(sneeze, root, editors) {
   });
 
   // Preview the post as it is in the form, in the real Post template.
-  const previewModal = root.querySelector('#cms-post-preview-modal');
-  const previewFrame = root.querySelector('#cms-preview-frame');
-  root.querySelector('#cms-preview-close')?.addEventListener('click', () => {
+  const previewModal = $('#cms-post-preview-modal');
+  const previewFrame = $('#cms-preview-frame');
+  $('#cms-preview-close')?.addEventListener('click', () => {
     if (previewModal) previewModal.hidden = true;
   });
   previewModal?.addEventListener('click', (event) => {
     if (event.target === previewModal) previewModal.hidden = true;
   });
-  root.querySelector('#cms-preview-post')?.addEventListener('click', async () => {
+  $('#cms-preview-post')?.addEventListener('click', async () => {
+    const payload = formPayload();
+    if (!payload.title) {
+      note('Give the post a title first', true);
+      return;
+    }
     try {
-      const data = await call('posts/preview', { method: 'POST', body: JSON.stringify(formPayload()) });
+      const data = await call('posts/preview', { method: 'POST', body: JSON.stringify(payload) });
       if (previewFrame) previewFrame.srcdoc = data.html || '';
       if (previewModal) previewModal.hidden = false;
     } catch (error) {
@@ -551,12 +1124,138 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
-  blankPost();
-  call('me').then((me) => {
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (revisionModal && !revisionModal.hidden) revisionModal.hidden = true;
+    else if (previewModal && !previewModal.hidden) previewModal.hidden = true;
+  });
+
+  call('me').then((data) => {
+    me = data || {};
     setAdmin(me.role === 'admin');
     if (me.role === 'admin') design = wireDesign(root, call, note, editors);
-    return loadPosts().then(() => (me.role === 'admin' ? loadSources() : null));
+    return loadPosts().then(() => {
+      // A reload on #post-12 or #new-post opens that post again.
+      const match = window.location.hash.match(/^#(?:post-(\d+)|new-post)$/);
+      if (match) openEditor(match[1] ? Number(match[1]) : 0);
+      return me.role === 'admin' ? loadSources() : null;
+    });
   }).catch((error) => note(error.message || 'CMS failed to load', true));
+}
+
+function fillDatalist(list, values) {
+  if (!list) return;
+  const unique = [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  list.innerHTML = unique.map((value) => `<option value="${escapeHtml(value)}"></option>`).join('');
+}
+
+function splitList(value) {
+  if (Array.isArray(value)) return value;
+  return String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+function slugify(value) {
+  return String(value || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+// Plain text of an HTML body, with a line break after each block.
+function htmlText(html) {
+  const marked = String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|h[1-6]|li|blockquote|pre|div|figure|tr)>/gi, '$&\n');
+  const doc = new DOMParser().parseFromString(`<body>${marked}</body>`, 'text/html');
+  doc.querySelectorAll('script, style').forEach((el) => el.remove());
+  return (doc.body.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+}
+
+const REVISION_LABELS = [
+  ['title', 'Title'], ['slug', 'Slug'], ['excerpt', 'Excerpt'], ['featured_image', 'Featured image'],
+  ['categories', 'Categories'], ['tags', 'Tags'], ['series', 'Series'], ['author_name', 'Author'], ['author_url', 'Author link'],
+  ['seo_title', 'SEO title'], ['seo_description', 'Meta description'], ['og_image', 'Social image'], ['canonical_url', 'Canonical URL'], ['robots', 'Search engines'],
+];
+
+// What changed between a saved version and the editor now: the fields that differ and the
+// body text, word by word.
+function revisionDiff(rev, now) {
+  const flat = (value) => (Array.isArray(value) ? value.join(', ') : String(value ?? '')).trim();
+  const rows = [];
+  REVISION_LABELS.forEach(([field, label]) => {
+    let before = flat(rev[field]);
+    let after = flat(field === 'categories' || field === 'tags' ? splitList(now[field]) : now[field]);
+    // The server fills these from the title, excerpt and image when they are left empty.
+    if (field === 'seo_title' && before === flat(rev.title)) before = '';
+    if (field === 'seo_description' && before === flat(rev.excerpt)) before = '';
+    if (field === 'og_image' && before === flat(rev.featured_image)) before = '';
+    if (field === 'robots') { before = before || 'index,follow'; after = after || 'index,follow'; }
+    if (before !== after) rows.push(`<tr><th>${escapeHtml(label)}</th><td>${diffWords(before, after)}</td></tr>`);
+  });
+  const imgs = (html) => (String(html || '').match(/<img\b/gi) || []).length;
+  const beforeText = htmlText(rev.body_html);
+  const afterText = htmlText(now.body_html);
+  const imageNote = imgs(rev.body_html) !== imgs(now.body_html)
+    ? `<p class="muted">Images in the body: ${imgs(rev.body_html)} then, ${imgs(now.body_html)} now.</p>` : '';
+  const bodyHtml = beforeText === afterText
+    ? `<p class="muted">The text of the body is the same${imageNote ? '' : '.'}</p>${imageNote}`
+    : `${imageNote}<div class="cms-diff">${diffWords(beforeText, afterText)}</div>`;
+  return (rows.length ? `<table class="cms-revision__fields"><tbody>${rows.join('')}</tbody></table>` : '<p class="muted">The title and settings are the same as now.</p>')
+    + `<h4>Body</h4>${bodyHtml}`;
+}
+
+// A word-level diff: common words plain, removed ones in <del>, added ones in <ins>.
+function diffWords(before, after) {
+  const a = String(before).split(/(\s+)/).filter((t) => t !== '');
+  const b = String(after).split(/(\s+)/).filter((t) => t !== '');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA -= 1; endB -= 1; }
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  const out = [escapeHtml(a.slice(0, start).join(''))];
+  const del = (tokens) => (tokens.length ? `<del>${escapeHtml(tokens.join(''))}</del>` : '');
+  const ins = (tokens) => (tokens.length ? `<ins>${escapeHtml(tokens.join(''))}</ins>` : '');
+  if (midA.length * midB.length > 2500000) {
+    // Too long to compare word by word: show the changed stretch as removed, then added.
+    out.push(del(midA), ins(midB));
+  } else {
+    const n = midA.length;
+    const m = midB.length;
+    const table = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        table[i][j] = midA[i] === midB[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    let removed = [];
+    let added = [];
+    const flush = () => { out.push(del(removed), ins(added)); removed = []; added = []; };
+    while (i < n || j < m) {
+      if (i < n && j < m && midA[i] === midB[j]) {
+        flush();
+        out.push(escapeHtml(midA[i]));
+        i += 1;
+        j += 1;
+      } else if (j < m && (i === n || table[i][j + 1] >= table[i + 1][j])) {
+        added.push(midB[j]);
+        j += 1;
+      } else {
+        removed.push(midA[i]);
+        i += 1;
+      }
+    }
+    flush();
+  }
+  out.push(escapeHtml(a.slice(endA).join('')));
+  return out.join('').replace(/\n/g, '<br>') || '<span class="muted">(empty)</span>';
+}
+
+function formatDay(value) {
+  const date = new Date(String(value || '').replace(' ', 'T'));
+  if (Number.isNaN(date.getTime())) return String(value || '');
+  return date.toLocaleDateString(undefined, { dateStyle: 'medium' });
 }
 
 function wireDesign(root, call, note, editors) {
@@ -1092,7 +1791,7 @@ function imageSrc(item) {
  * The post body. Quill, like the rest of the studio, when it is loaded and the
  * visual editors setting is on; otherwise a plain HTML textarea.
  */
-function createBodyEditor(root, editors, { pick, upload }) {
+function createBodyEditor(root, editors, { pick, upload, change = () => {} }) {
   const host = root.querySelector('#cms-body-editor');
   const textarea = root.querySelector('#cms-post-body');
   const hint = root.querySelector('#cms-post-body-note');
@@ -1121,6 +1820,9 @@ function createBodyEditor(root, editors, { pick, upload }) {
     let lastRange = null;
     quill.on('selection-change', (range) => {
       if (range) lastRange = range;
+    });
+    quill.on('text-change', (delta, old, source) => {
+      if (source === 'user') change();
     });
     // Quill drops files only when they land right on a line of text. Take every
     // image drop here instead, at the line under the pointer or at the cursor.
@@ -1159,6 +1861,7 @@ function createBodyEditor(root, editors, { pick, upload }) {
     const read = () => (typeof quill.getSemanticHTML === 'function' ? quill.getSemanticHTML() : quill.root.innerHTML);
     return {
       quill,
+      focus: () => quill.focus(),
       get: () => normalize(read()),
       set: (html) => {
         lastRange = null;
@@ -1212,6 +1915,7 @@ function createBodyEditor(root, editors, { pick, upload }) {
   });
   return {
     quill: null,
+    focus: () => textarea.focus(),
     get: () => textarea.value,
     set: (html) => {
       textarea.value = String(html || '');

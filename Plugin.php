@@ -93,6 +93,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         // with a cron job, otherwise while someone uses the studio.
         $api->on('scheduler.run', function () use ($api): void {
             $this->publishDue($api);
+            $this->purgeExpiredTrash($api, new CmsStore($api));
         });
 
         // Posts in Sneeze's site search (the Search block) and in llms.txt.
@@ -704,7 +705,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 $post = $this->findById($store->posts(), $id);
                 return $post ? ['post' => $this->forEditor($api, $post)] : $this->fail('Post not found');
             }
-            return ['posts' => array_map([$this, 'withSchedule'], $this->sortedPosts($store->posts()))];
+            $this->purgeExpiredTrash($api, $store);
+            return [
+                'posts' => array_map([$this, 'withSchedule'], $this->sortedPosts($store->posts())),
+                'trash_count' => count($store->trash()),
+            ];
         });
 
         $api->route('POST', 'posts', function (array $body) use ($api): array {
@@ -714,6 +719,47 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $api->route('DELETE', 'posts', function (array $body, array $query) use ($api): array {
             unset($body);
             return $this->deletePost($api, new CmsStore($api), (int) ($query['id'] ?? 0));
+        });
+
+        $api->route('GET', 'posts/trash', function () use ($api): array {
+            $store = new CmsStore($api);
+            $this->purgeExpiredTrash($api, $store);
+            return ['posts' => $this->trashList($store), 'days' => CmsStore::TRASH_DAYS];
+        });
+
+        $api->route('POST', 'posts/restore', function (array $body) use ($api): array {
+            return $this->restorePost($api, new CmsStore($api), (int) ($body['id'] ?? 0));
+        });
+
+        // Delete from the trash for good: one post (?id=) or all of it (?all=1).
+        $api->route('DELETE', 'posts/trash', function (array $body, array $query) use ($api): array {
+            unset($body);
+            $store = new CmsStore($api);
+            if (!empty($query['all'])) {
+                return ['ok' => true, 'deleted' => $this->purgeTrash($api, $store, null, 'Emptied the trash: ')];
+            }
+            $id = (int) ($query['id'] ?? 0);
+            $deleted = $this->purgeTrash($api, $store, [$id]);
+            return $deleted > 0 ? ['ok' => true, 'deleted' => $deleted] : $this->fail('That post is not in the trash');
+        });
+
+        $api->route('POST', 'posts/bulk', function (array $body) use ($api): array {
+            return $this->bulk($api, new CmsStore($api), $body);
+        });
+
+        $api->route('GET', 'posts/revisions', function (array $body, array $query) use ($api): array {
+            unset($body);
+            $store = new CmsStore($api);
+            $id = (int) ($query['id'] ?? 0);
+            if ($this->findById($store->posts(), $id) === null) {
+                return $this->fail('Post not found');
+            }
+            $revisions = [];
+            foreach ($store->revisions($id) as $rev) {
+                $rev['body_editor'] = $this->studioImages($api, (string) ($rev['body_html'] ?? ''));
+                $revisions[] = $rev;
+            }
+            return ['revisions' => $revisions, 'keep' => CmsStore::REVISIONS_KEEP];
         });
 
         $api->route('POST', 'posts/preview', function (array $body) use ($api): array {
@@ -881,12 +927,15 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $next[] = $record;
         }
         $store->savePosts($next);
+        $previous = $replaced ? $this->findById($posts, (int) $record['id']) : null;
+        if ($previous !== null && CmsStore::revisionFields($previous) !== CmsStore::revisionFields($record)) {
+            $store->addRevision($previous);
+        }
         $this->resetCaches();
         $this->syncPostEntry($store, $record, (string) $record['updated_at']);
         $builtin = $store->ensureBuiltin();
         $this->applyBindings($api, $store, (int) $builtin['id']);
         $this->refreshNextDue($api);
-        $previous = $replaced ? $this->findById($posts, (int) $record['id']) : null;
         $api->audit($replaced ? 'post_updated' : 'post_created', (string) $record['title'], [
             'label' => ($replaced ? 'Edited post “' : 'Created post “') . $record['title'] . '”',
             'post_id' => (int) $record['id'],
@@ -907,6 +956,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     {
         $post = $this->withSchedule($post);
         $post['body_editor'] = $this->studioImages($api, (string) ($post['body_html'] ?? ''));
+        // The featured image as the studio serves it, for the thumbnail in the editor sidebar.
+        $media = $this->mediaFor($api, (string) ($post['featured_image'] ?? ''));
+        $post['featured_preview'] = (string) ($media['url'] ?? '');
+        $post['address'] = !empty($post['file']) ? $api->publicPath(CmsPublish::postPath($post)) : '';
         return $post;
     }
 
@@ -1024,6 +1077,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'author_url' => trim((string) ($body['author_url'] ?? '')),
             'categories' => CmsStore::stringList($body['categories'] ?? []),
             'tags' => CmsStore::stringList($body['tags'] ?? []),
+            'series' => mb_substr(trim((string) ($body['series'] ?? '')), 0, 120),
+            'pinned' => !empty($body['pinned']) && $body['pinned'] !== 'false',
             'status' => $status,
             'published_at' => $publishedAt === '' ? null : $publishedAt,
             'seo_title' => trim((string) ($body['seo_title'] ?? '')) ?: $title,
@@ -1033,33 +1088,307 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'robots' => trim((string) ($body['robots'] ?? '')) ?: 'index,follow',
             'created_at' => (string) ($previous['created_at'] ?? $now),
             'updated_at' => $now,
+            'updated_by' => (string) ($api->user()['username'] ?? ''),
         ];
     }
 
+    /**
+     * Move a post to the trash. It leaves the site at the next publish (its file becomes a
+     * redirect to posts.html, as before) and can be restored for TRASH_DAYS days.
+     */
     private function deletePost(PluginApi $api, CmsStore $store, int $id): array
     {
         $deleted = $id > 0 ? $this->findById($store->posts(), $id) : null;
         if ($deleted === null) {
             return $this->fail('Post not found');
         }
-        $posts = [];
-        foreach ($store->posts() as $post) {
-            if ((int) ($post['id'] ?? 0) !== $id) {
-                $posts[] = $post;
-            }
-        }
-        $store->savePosts($posts);
-        $this->resetCaches();
-        $builtin = $store->ensureBuiltin();
-        $store->removeEntry((int) $builtin['id'], (string) $id);
-        $this->applyBindings($api, $store, (int) $builtin['id']);
-        $this->refreshNextDue($api);
-        $api->audit('post_deleted', (string) $id, [
-            'label' => 'Deleted post “' . (string) ($deleted['title'] ?? $id) . '”',
+        $this->trashPosts($api, $store, [$id]);
+        $api->audit('post_trashed', (string) $id, [
+            'label' => 'Moved post “' . (string) ($deleted['title'] ?? $id) . '” to the trash',
             'post_id' => $id,
             'file' => !empty($deleted['file']) ? CmsPublish::postPath($deleted) : null,
         ]);
-        return ['ok' => true];
+        return ['ok' => true, 'trashed' => true];
+    }
+
+    /**
+     * @param list<int> $ids
+     * @return int how many posts moved
+     */
+    private function trashPosts(PluginApi $api, CmsStore $store, array $ids): int
+    {
+        $ids = array_map('intval', $ids);
+        $now = date('Y-m-d H:i:s');
+        $keep = [];
+        $trash = $store->trash();
+        $moved = 0;
+        foreach ($store->posts() as $post) {
+            if (in_array((int) ($post['id'] ?? 0), $ids, true)) {
+                $post['trashed_at'] = $now;
+                $trash[] = $post;
+                $moved++;
+                continue;
+            }
+            $keep[] = $post;
+        }
+        if ($moved === 0) {
+            return 0;
+        }
+        $store->savePosts($keep);
+        $store->saveTrash($trash);
+        $this->resetCaches();
+        $builtin = $store->ensureBuiltin();
+        foreach ($ids as $id) {
+            $store->removeEntry((int) $builtin['id'], (string) $id);
+        }
+        $this->applyBindings($api, $store, (int) $builtin['id']);
+        $this->refreshNextDue($api);
+        return $moved;
+    }
+
+    /**
+     * Bring a post back from the trash as a draft. It keeps its file name, so publishing it
+     * again puts it back at its old address, unless another post took the name or the slug.
+     */
+    private function restorePost(PluginApi $api, CmsStore $store, int $id): array
+    {
+        $found = null;
+        $trash = [];
+        foreach ($store->trash() as $post) {
+            if ($found === null && (int) ($post['id'] ?? 0) === $id) {
+                $found = $post;
+                continue;
+            }
+            $trash[] = $post;
+        }
+        if ($found === null) {
+            return $this->fail('That post is not in the trash');
+        }
+        $posts = $store->posts();
+        $slugs = array_map(static fn (array $p): string => (string) ($p['slug'] ?? ''), $posts);
+        $files = array_filter(array_map([CmsPublish::class, 'postFile'], $posts));
+        $slug = (string) ($found['slug'] ?? '');
+        $base = $slug;
+        for ($n = 2; in_array($slug, $slugs, true); $n++) {
+            $slug = $base . '-' . $n;
+        }
+        $found['slug'] = $slug;
+        if (in_array(CmsPublish::postFile($found), $files, true)) {
+            $found['file'] = null;
+        }
+        unset($found['trashed_at']);
+        $found['status'] = 'draft';
+        $found['updated_at'] = date('Y-m-d H:i:s');
+        $posts[] = $found;
+        $store->savePosts($posts);
+        $store->saveTrash($trash);
+        $this->resetCaches();
+        $this->refreshNextDue($api);
+        $api->audit('post_restored', (string) $id, [
+            'label' => 'Restored post “' . (string) ($found['title'] ?? $id) . '” from the trash as a draft',
+            'post_id' => $id,
+        ]);
+        return ['post' => $this->forEditor($api, $found)];
+    }
+
+    /**
+     * Delete posts in the trash for good, with their revisions. $ids null empties the trash.
+     *
+     * @param list<int>|null $ids
+     */
+    private function purgeTrash(PluginApi $api, CmsStore $store, ?array $ids, string $reason = ''): int
+    {
+        $keep = [];
+        $gone = [];
+        foreach ($store->trash() as $post) {
+            if ($ids === null || in_array((int) ($post['id'] ?? 0), $ids, true)) {
+                $gone[] = $post;
+                continue;
+            }
+            $keep[] = $post;
+        }
+        if ($gone === []) {
+            return 0;
+        }
+        $store->saveTrash($keep);
+        foreach ($gone as $post) {
+            $store->dropRevisions((int) ($post['id'] ?? 0));
+        }
+        $titles = array_map(static fn (array $p): string => (string) ($p['title'] ?? ''), $gone);
+        $api->audit('post_purged', count($gone) . ' posts', [
+            'label' => ($reason !== '' ? $reason : 'Deleted for good: ') . '“' . implode('”, “', array_slice($titles, 0, 10)) . '”'
+                . (count($titles) > 10 ? ' and ' . (count($titles) - 10) . ' more' : ''),
+            'post_ids' => array_map(static fn (array $p): int => (int) ($p['id'] ?? 0), $gone),
+        ]);
+        return count($gone);
+    }
+
+    /** Posts that have been in the trash longer than TRASH_DAYS are deleted for good. */
+    private function purgeExpiredTrash(PluginApi $api, CmsStore $store): void
+    {
+        $limit = time() - CmsStore::TRASH_DAYS * 86400;
+        $expired = [];
+        foreach ($store->trash() as $post) {
+            $at = CmsPublish::timestamp($post['trashed_at'] ?? null);
+            if ($at !== null && $at < $limit) {
+                $expired[] = (int) ($post['id'] ?? 0);
+            }
+        }
+        if ($expired !== []) {
+            $this->purgeTrash($api, $store, $expired, 'Emptied from the trash after ' . CmsStore::TRASH_DAYS . ' days: ');
+        }
+    }
+
+    /** @return list<array<string, mixed>> the trash for the post list, newest first, without bodies */
+    private function trashList(CmsStore $store): array
+    {
+        $out = [];
+        foreach ($store->trash() as $post) {
+            $at = CmsPublish::timestamp($post['trashed_at'] ?? null) ?? time();
+            unset($post['body_html'], $post['body_markdown']);
+            $post['purge_at'] = date('Y-m-d H:i:s', $at + CmsStore::TRASH_DAYS * 86400);
+            $out[] = $post;
+        }
+        usort($out, static fn (array $a, array $b): int => strcmp((string) ($b['trashed_at'] ?? ''), (string) ($a['trashed_at'] ?? '')));
+        return $out;
+    }
+
+    /**
+     * One action on several posts from the post list. publish and unpublish also publish the
+     * site's post files, since that is what the person asked for; the other actions only save,
+     * like editing a post does.
+     *
+     * @param array<string, mixed> $body {ids: list<int>, action: string, value?: string}
+     */
+    private function bulk(PluginApi $api, CmsStore $store, array $body): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($body['ids'] ?? [])))));
+        $action = (string) ($body['action'] ?? '');
+        $value = trim((string) ($body['value'] ?? ''));
+        if ($ids === []) {
+            return $this->fail('Pick at least one post');
+        }
+        if (in_array($action, ['restore', 'purge'], true)) {
+            $done = 0;
+            if ($action === 'purge') {
+                $done = $this->purgeTrash($api, $store, $ids);
+            } else {
+                foreach ($ids as $id) {
+                    $done += isset($this->restorePost($api, $store, $id)['post']) ? 1 : 0;
+                }
+            }
+            return ['ok' => true, 'changed' => $done, 'published' => false];
+        }
+        if ($action === 'trash') {
+            $titles = [];
+            foreach ($store->posts() as $post) {
+                if (in_array((int) ($post['id'] ?? 0), $ids, true)) {
+                    $titles[] = (string) ($post['title'] ?? '');
+                }
+            }
+            $moved = $this->trashPosts($api, $store, $ids);
+            $api->audit('posts_bulk', 'trash', [
+                'label' => 'Moved ' . $moved . ' ' . ($moved === 1 ? 'post' : 'posts') . ' to the trash',
+                'action' => 'trash',
+                'post_ids' => $ids,
+                'titles' => array_slice($titles, 0, 20),
+            ]);
+            return ['ok' => true, 'changed' => $moved, 'published' => false];
+        }
+        $labels = [
+            'publish' => 'Published',
+            'unpublish' => 'Unpublished',
+            'pin' => 'Pinned',
+            'unpin' => 'Unpinned',
+            'add_tag' => 'Tagged',
+            'remove_tag' => 'Removed a tag from',
+            'set_category' => 'Set the category of',
+            'add_category' => 'Added a category to',
+            'set_series' => 'Set the series of',
+        ];
+        if (!isset($labels[$action])) {
+            return $this->fail('Unknown action');
+        }
+        if (in_array($action, ['add_tag', 'remove_tag', 'set_category', 'add_category'], true) && $value === '') {
+            return $this->fail('Type a tag or category name first');
+        }
+        $now = date('Y-m-d H:i:s');
+        $user = (string) ($api->user()['username'] ?? '');
+        $posts = $store->posts();
+        $changed = [];
+        $wasLive = false;
+        foreach ($posts as &$post) {
+            if (!in_array((int) ($post['id'] ?? 0), $ids, true)) {
+                continue;
+            }
+            $before = $post;
+            $live = ($post['status'] ?? '') === 'published' && !CmsPublish::isScheduled($post);
+            switch ($action) {
+                case 'publish':
+                    $post['status'] = 'published';
+                    if (trim((string) ($post['published_at'] ?? '')) === '') {
+                        $post['published_at'] = $now;
+                    }
+                    break;
+                case 'unpublish':
+                    $post['status'] = 'draft';
+                    break;
+                case 'pin':
+                case 'unpin':
+                    $post['pinned'] = $action === 'pin';
+                    break;
+                case 'add_tag':
+                    $post['tags'] = CmsStore::stringList(array_merge((array) ($post['tags'] ?? []), CmsStore::stringList($value)));
+                    break;
+                case 'remove_tag':
+                    $drop = array_map([CmsPublish::class, 'termSlug'], CmsStore::stringList($value));
+                    $post['tags'] = array_values(array_filter(
+                        CmsStore::stringList($post['tags'] ?? []),
+                        static fn (string $t): bool => !in_array(CmsPublish::termSlug($t), $drop, true)
+                    ));
+                    break;
+                case 'set_category':
+                    $post['categories'] = CmsStore::stringList($value);
+                    break;
+                case 'add_category':
+                    $post['categories'] = CmsStore::stringList(array_merge((array) ($post['categories'] ?? []), CmsStore::stringList($value)));
+                    break;
+                case 'set_series':
+                    $post['series'] = mb_substr($value, 0, 120);
+                    break;
+            }
+            if (CmsStore::revisionFields($before) === CmsStore::revisionFields($post)) {
+                continue;
+            }
+            $post['updated_at'] = $now;
+            $post['updated_by'] = $user;
+            $store->addRevision($before);
+            $changed[] = (string) ($post['title'] ?? '');
+            $wasLive = $wasLive || $live;
+        }
+        unset($post);
+        if ($changed !== []) {
+            $store->savePosts($posts);
+            $this->resetCaches();
+            $this->syncBuiltinEntries($api);
+            $this->refreshNextDue($api);
+        }
+        $count = count($changed);
+        $published = false;
+        if ($count > 0 && ($action === 'publish' || ($action === 'unpublish' && $wasLive))) {
+            $this->publishStatic($api);
+            $api->refreshSiteFiles();
+            $this->rebuildDynamicPages($api);
+            $published = true;
+        }
+        $api->audit('posts_bulk', $action, [
+            'label' => $labels[$action] . ' ' . $count . ' ' . ($count === 1 ? 'post' : 'posts') . ($value !== '' ? ' (' . $value . ')' : ''),
+            'action' => $action,
+            'value' => $value,
+            'post_ids' => $ids,
+            'titles' => array_slice($changed, 0, 20),
+        ]);
+        return ['ok' => true, 'changed' => $count, 'published' => $published, 'warnings' => $this->warnings];
     }
 
     /** @param array<string, mixed> $post */
@@ -1388,7 +1717,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
         // posts.html, the json, and the feed also list hand-made files found in posts/.
         $listed = $this->listedPosts($api);
-        $write(CmsPublish::JSON_PATH, CmsPublish::postsJson($this->jsonItems($api, $listed), date('c')));
+        // Pinned posts lead every list; feeds, older and newer, and related posts stay by date.
+        $ordered = CmsPublish::pinnedFirst($listed);
+        $write(CmsPublish::JSON_PATH, CmsPublish::postsJson($this->jsonItems($api, $ordered), date('c')));
 
         if ($this->hostPageOwns($api, 'posts')) {
             $this->warnings[] = 'A page with slug "posts" already publishes posts.html, so the CMS left it alone.';
@@ -1396,7 +1727,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $write(CmsPublish::INDEX_PATH, $api->compileDocument([
                 'template_id' => $indexTemplateId,
                 'page' => $this->indexPage($api),
-                'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($this->withHrefs($api, $listed)) : '',
+                'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($this->withHrefs($api, $ordered)) : '',
             ]));
         }
         if (!$this->hostPageOwns($api, 'posts/index')) {
@@ -1412,7 +1743,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                     $write(CmsPublish::termPath($kind, $name), $api->compileDocument([
                         'template_id' => $indexTemplateId,
                         'page' => $this->termPage($api, $kind, $name),
-                        'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($this->withHrefs($api, $matching)) : '',
+                        'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($this->withHrefs($api, CmsPublish::pinnedFirst($matching))) : '',
                     ]));
                     $write(CmsPublish::termFeedPath($kind, $name), $this->feed($api, $matching, $this->termHeading($api, $kind, $name), CmsPublish::termFeedPath($kind, $name)));
                 }
@@ -1641,7 +1972,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         foreach ((array) $api->option('written_files', []) as $name) {
             $names[] = (string) $name;
         }
-        foreach ((new CmsStore($api))->posts() as $post) {
+        $store = new CmsStore($api);
+        foreach (array_merge($store->posts(), $store->trash()) as $post) {
             $names[] = CmsPublish::postFile($post);
             $names[] = (string) ($post['slug'] ?? '');
         }
@@ -1783,7 +2115,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
         }
         if ($slug === 'posts' || $term !== null) {
-            $posts = $term === null ? $listed : CmsPublish::withTerm($listed, $term['kind'], $term['name']);
+            $posts = CmsPublish::pinnedFirst($term === null ? $listed : CmsPublish::withTerm($listed, $term['kind'], $term['name']));
             $items = [];
             foreach ($posts as $post) {
                 $items[] = $this->itemFor($api, $post, $options);
@@ -1852,6 +2184,28 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $out['newer'] = $link($neighbours['newer']);
         $out['has_nav'] = $out['older'] !== null || $out['newer'] !== null;
         $out['related'] = array_map($link, CmsPublish::related($listed, $post, 3));
+        $out['series'] = null;
+        $series = CmsPublish::series($listed, $post);
+        if ($series !== null) {
+            $parts = [];
+            foreach ($series['parts'] as $i => $part) {
+                $item = $this->itemFor($api, $part, $options);
+                $item['part'] = $i + 1;
+                $item['is_current'] = $i + 1 === $series['part'];
+                $parts[] = $item;
+            }
+            $out['series'] = [
+                'name' => $series['name'],
+                'part' => $series['part'],
+                'total' => $series['total'],
+                'label' => CmsDesign::seriesLabel((string) $options['series_label'], $series['part'], $series['total'], $series['name']),
+                'parts' => $parts,
+                'previous' => $link($series['previous']),
+                'next' => $link($series['next']),
+                'has_nav' => $series['previous'] !== null || $series['next'] !== null,
+            ];
+        }
+        $out['has_series'] = $out['series'] !== null;
         return $out;
     }
 
@@ -2328,29 +2682,71 @@ HTML;
   </div>
   <p id="cms-status" class="muted"></p>
   <section class="cms-panel is-active" id="cms-panel-posts">
-    <div class="cms-posts-layout">
-      <div>
-        <div class="cms-posts-toolbar">
-          <h3>Posts</h3>
-          <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
-          <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
-        </div>
-        <p class="muted">Markdown posts. Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
-        <ul class="events-list" id="cms-post-list"></ul>
-        <div class="cms-found" id="cms-found" hidden>
-          <h4>Other files in posts/</h4>
-          <p class="muted">HTML files someone put in posts/ by hand. posts.html lists them too, using each file’s title, description, first image, and date. Publish posts to refresh the list after adding or removing one.</p>
-          <ul class="cms-found__list" id="cms-found-list"></ul>
-        </div>
+    <div class="cms-list-view" id="cms-list-view">
+      <div class="cms-posts-toolbar">
+        <h3>Posts</h3>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
       </div>
-      <form id="cms-post-form" class="meta-form">
-        <input type="hidden" id="cms-post-id">
-        <div class="contact-form__field"><label for="cms-post-title">Title</label><input type="text" id="cms-post-title" required></div>
-        <div class="contact-form__field"><label for="cms-post-slug">Slug</label><input type="text" id="cms-post-slug" placeholder="my-post"></div>
-        <div class="contact-form__field"><label for="cms-post-status">Status</label>
-          <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
+      <p class="muted">Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
+      <div class="cms-list-filters">
+        <div class="cms-seg cms-seg--small" id="cms-post-filter" role="tablist" aria-label="Show">
+          <button type="button" class="is-active" data-filter="all">All <span data-count="all"></span></button>
+          <button type="button" data-filter="published">Published <span data-count="published"></span></button>
+          <button type="button" data-filter="scheduled">Scheduled <span data-count="scheduled"></span></button>
+          <button type="button" data-filter="draft">Drafts <span data-count="draft"></span></button>
+          <button type="button" data-filter="pinned">Pinned <span data-count="pinned"></span></button>
+          <button type="button" data-filter="trash">Trash <span data-count="trash"></span></button>
         </div>
-        <div class="contact-form__field"><label for="cms-post-body">Body</label>
+        <input type="search" id="cms-post-search" class="cms-list-search" placeholder="Search titles, tags, series" aria-label="Search posts">
+      </div>
+      <div class="cms-bulk" id="cms-bulk" hidden>
+        <strong id="cms-bulk-count"></strong>
+        <select id="cms-bulk-action" aria-label="Action for the selected posts"></select>
+        <input type="text" id="cms-bulk-value" list="cms-term-list" placeholder="Name" aria-label="Tag, category or series" hidden>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-bulk-apply">Apply</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-bulk-clear">Clear selection</button>
+      </div>
+      <p class="cms-trash-note" id="cms-trash-note" hidden><span>Posts in the trash are off the site and are deleted for good after 30 days. Restoring one brings it back as a draft.</span> <button type="button" class="btn btn--ghost btn--sm" id="cms-empty-trash">Empty trash</button></p>
+      <div class="cms-table-wrap">
+        <table class="cms-table" id="cms-post-table">
+          <thead><tr>
+            <th class="cms-table__check"><input type="checkbox" id="cms-select-all" aria-label="Select all"></th>
+            <th>Title</th><th>Status</th><th class="cms-table__hide-sm">Categories and tags</th><th>Date</th>
+          </tr></thead>
+          <tbody id="cms-post-list"></tbody>
+        </table>
+      </div>
+      <p class="muted cms-post-empty" id="cms-post-empty" hidden>No posts here.</p>
+      <datalist id="cms-term-list"></datalist>
+      <datalist id="cms-series-list"></datalist>
+      <div class="cms-found" id="cms-found" hidden>
+        <h4>Other files in posts/</h4>
+        <p class="muted">HTML files someone put in posts/ by hand. posts.html lists them too, using each file’s title, description, first image, and date. Publish posts to refresh the list after adding or removing one.</p>
+        <ul class="cms-found__list" id="cms-found-list"></ul>
+      </div>
+    </div>
+
+    <form id="cms-post-form" class="cms-editor" novalidate hidden>
+      <input type="hidden" id="cms-post-id">
+      <header class="cms-editor__bar">
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-editor-back">← All posts</button>
+        <span class="cms-pill" id="cms-editor-state">Draft</span>
+        <span class="muted cms-editor__saved" id="cms-editor-saved" aria-live="polite"></span>
+        <span class="cms-editor__spacer"></span>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-preview-post">Preview</button>
+        <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post">Save</button>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish">Save and publish</button>
+      </header>
+      <div class="cms-editor__banner" id="cms-draft-banner" hidden>
+        <span id="cms-draft-text"></span>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-draft-restore">Restore them</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-draft-discard">Discard</button>
+      </div>
+      <div class="cms-editor__layout">
+        <div class="cms-editor__main">
+          <textarea id="cms-post-title" class="cms-editor__title" rows="1" placeholder="Title" aria-label="Title" spellcheck="true"></textarea>
+          <p class="cms-editor__address muted" id="cms-post-address"></p>
           <div class="cms-md-tools">
             <button type="button" class="btn btn--ghost btn--sm" id="cms-insert-image">Insert image</button>
             <button type="button" class="btn btn--ghost btn--sm" id="cms-upload-image">Upload image</button>
@@ -2358,41 +2754,75 @@ HTML;
             <span class="muted">or drop or paste images into the text</span>
           </div>
           <div class="quill-field cms-body-editor" id="cms-body-editor" hidden></div>
-          <textarea id="cms-post-body" class="code-textarea" rows="14" spellcheck="false" placeholder="&lt;p&gt;Write the post here.&lt;/p&gt;"></textarea>
+          <textarea id="cms-post-body" class="code-textarea" rows="24" spellcheck="false" placeholder="&lt;p&gt;Write the post here.&lt;/p&gt;" aria-label="Body"></textarea>
           <small class="muted" id="cms-post-body-note" hidden>The text editor is off in Settings, so the body is edited as HTML.</small>
+          <p class="muted cms-editor__count" id="cms-word-count"></p>
         </div>
-        <div class="contact-form__field"><label for="cms-post-excerpt">Excerpt</label><textarea id="cms-post-excerpt" rows="3"></textarea></div>
-        <div class="contact-form__field"><label for="cms-post-featured">Featured image</label>
-          <div class="cms-image-field"><input type="text" id="cms-post-featured" placeholder="uploads/…"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button><button type="button" class="btn btn--ghost btn--sm" id="cms-upload-featured">Upload</button><input type="file" id="cms-upload-featured-file" accept="image/*" hidden></div>
-        </div>
-        <div class="contact-form__field"><label for="cms-post-author-name">Author name</label><input type="text" id="cms-post-author-name"></div>
-        <div class="contact-form__field"><label for="cms-post-author-url">Author URL</label><input type="url" id="cms-post-author-url"></div>
-        <div class="contact-form__field"><label for="cms-post-categories">Categories (comma-separated)</label><input type="text" id="cms-post-categories" placeholder="news, product"></div>
-        <div class="contact-form__field"><label for="cms-post-tags">Tags (comma-separated)</label><input type="text" id="cms-post-tags" placeholder="launch, seo"></div>
-        <div class="contact-form__field"><label for="cms-post-published-at">Publish date</label><input type="datetime-local" id="cms-post-published-at">
-          <small class="muted" id="cms-post-schedule-note">Leave empty to use the time you publish. Pick a future time to schedule the post.</small>
-        </div>
-        <h3>SEO</h3>
-        <div class="contact-form__field"><label for="cms-post-seo-title">SEO title</label><input type="text" id="cms-post-seo-title"></div>
-        <div class="contact-form__field"><label for="cms-post-seo-description">Meta description</label><textarea id="cms-post-seo-description" rows="3"></textarea></div>
-        <div class="contact-form__field"><label for="cms-post-og-image">Open Graph image</label>
-          <div class="cms-image-field"><input type="text" id="cms-post-og-image" placeholder="Defaults to featured image"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-og">Library</button></div>
-        </div>
-        <div class="contact-form__field"><label for="cms-post-canonical">Canonical URL</label><input type="url" id="cms-post-canonical" placeholder="Auto from site path if blank"></div>
-        <div class="contact-form__field"><label for="cms-post-robots">Robots</label>
-          <select id="cms-post-robots">
-            <option value="index,follow">index,follow</option>
-            <option value="noindex,follow">noindex,follow</option>
-            <option value="noindex,nofollow">noindex,nofollow</option>
-          </select>
-        </div>
-        <div class="contact-form__actions">
-          <button type="submit" class="btn btn--primary">Save post</button>
-          <button type="button" class="btn btn--ghost" id="cms-preview-post">Preview</button>
-          <button type="button" class="btn btn--ghost" id="cms-delete-post">Delete</button>
-        </div>
-      </form>
-    </div>
+        <aside class="cms-editor__side" aria-label="Post settings">
+          <details class="cms-side" open>
+            <summary>Publishing</summary>
+            <div class="contact-form__field"><label for="cms-post-status">Status</label>
+              <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
+            </div>
+            <div class="contact-form__field"><label for="cms-post-published-at">Publish date</label><input type="datetime-local" id="cms-post-published-at">
+              <small class="muted" id="cms-post-schedule-note">Leave empty to use the time you publish. Pick a future time to schedule the post.</small>
+            </div>
+            <label class="cms-check"><input type="checkbox" id="cms-post-pinned"> <span>Pin to the top<small class="muted">First on posts.html and in Latest posts blocks.</small></span></label>
+            <div class="contact-form__field"><label for="cms-post-slug">Slug</label><input type="text" id="cms-post-slug" placeholder="made from the title"></div>
+          </details>
+          <details class="cms-side" open>
+            <summary>Categories, tags and series</summary>
+            <div class="contact-form__field"><label for="cms-post-categories">Categories</label><input type="text" id="cms-post-categories" placeholder="news, product" list="cms-term-list"><small class="muted">Separate with commas.</small></div>
+            <div class="contact-form__field"><label for="cms-post-tags">Tags</label><input type="text" id="cms-post-tags" placeholder="launch, seo"></div>
+            <div class="contact-form__field"><label for="cms-post-series">Series</label><input type="text" id="cms-post-series" list="cms-series-list" placeholder="None">
+              <small class="muted" id="cms-series-note">Posts with the same series name get “Part 1 of 3” and links between the parts, oldest first.</small>
+            </div>
+          </details>
+          <details class="cms-side" open>
+            <summary>Featured image</summary>
+            <figure class="cms-featured" id="cms-featured-figure" hidden><img id="cms-featured-preview" alt=""></figure>
+            <div class="cms-image-field"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button><button type="button" class="btn btn--ghost btn--sm" id="cms-upload-featured">Upload</button><button type="button" class="btn btn--ghost btn--sm" id="cms-clear-featured" hidden>Remove</button><input type="file" id="cms-upload-featured-file" accept="image/*" hidden></div>
+            <div class="contact-form__field"><label for="cms-post-featured" class="muted">Path</label><input type="text" id="cms-post-featured" placeholder="uploads/…"></div>
+          </details>
+          <details class="cms-side">
+            <summary>Excerpt</summary>
+            <div class="contact-form__field"><label for="cms-post-excerpt" class="sr-only">Excerpt</label><textarea id="cms-post-excerpt" rows="4"></textarea><small class="muted">Shown in post lists, and as the meta description when that is empty.</small></div>
+          </details>
+          <details class="cms-side">
+            <summary>Author</summary>
+            <div class="contact-form__field"><label for="cms-post-author-name">Name</label><input type="text" id="cms-post-author-name"></div>
+            <div class="contact-form__field"><label for="cms-post-author-url">Link</label><input type="url" id="cms-post-author-url" placeholder="https://"></div>
+          </details>
+          <details class="cms-side">
+            <summary>SEO and social</summary>
+            <div class="cms-snippet" id="cms-snippet" aria-label="How the post may look in search results">
+              <span class="cms-snippet__url" id="cms-snippet-url"></span>
+              <span class="cms-snippet__title" id="cms-snippet-title"></span>
+              <span class="cms-snippet__desc" id="cms-snippet-desc"></span>
+            </div>
+            <div class="contact-form__field"><label for="cms-post-seo-title">SEO title <span class="muted" data-cms-count="cms-post-seo-title" data-max="60"></span></label><input type="text" id="cms-post-seo-title" placeholder="Defaults to the title"></div>
+            <div class="contact-form__field"><label for="cms-post-seo-description">Meta description <span class="muted" data-cms-count="cms-post-seo-description" data-max="160"></span></label><textarea id="cms-post-seo-description" rows="3" placeholder="Defaults to the excerpt"></textarea></div>
+            <div class="contact-form__field"><label for="cms-post-og-image">Social image</label>
+              <div class="cms-image-field"><input type="text" id="cms-post-og-image" placeholder="Defaults to the featured image"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-og">Library</button></div>
+            </div>
+            <div class="contact-form__field"><label for="cms-post-canonical">Canonical URL</label><input type="url" id="cms-post-canonical" placeholder="The post’s own address"></div>
+            <div class="contact-form__field"><label for="cms-post-robots">Search engines</label>
+              <select id="cms-post-robots">
+                <option value="index,follow">Show in search (index, follow)</option>
+                <option value="noindex,follow">Hide from search (noindex, follow)</option>
+                <option value="noindex,nofollow">Hide, don’t follow links (noindex, nofollow)</option>
+              </select>
+            </div>
+          </details>
+          <details class="cms-side" id="cms-revisions-box">
+            <summary>Revisions <span class="muted" id="cms-revisions-count"></span></summary>
+            <p class="muted cms-side__help">Every save keeps the version before it. The last 25 are kept.</p>
+            <ul class="cms-revisions" id="cms-revisions"></ul>
+          </details>
+          <p class="cms-side__danger"><button type="button" class="btn btn--ghost btn--sm" id="cms-delete-post">Move to trash</button></p>
+        </aside>
+      </div>
+    </form>
   </section>
   <section class="cms-panel" id="cms-panel-design" data-cms-admin hidden>
     <div class="cms-design-bar">
@@ -2465,6 +2895,12 @@ HTML;
     <div class="cms-media__panel cms-preview__panel">
       <div class="cms-media__bar"><strong>Preview</strong><span class="muted" id="cms-preview-note">How the post will look on the site. Nothing is saved or published.</span><button type="button" class="btn btn--ghost btn--sm" id="cms-preview-close">Close</button></div>
       <iframe id="cms-preview-frame" title="Post preview" sandbox="allow-same-origin allow-scripts"></iframe>
+    </div>
+  </div>
+  <div id="cms-revision-modal" class="cms-media cms-preview" hidden>
+    <div class="cms-media__panel cms-preview__panel cms-revision__panel">
+      <div class="cms-media__bar"><strong id="cms-revision-title">Revision</strong><span class="muted">Removed text is struck through, added text is highlighted, compared with the editor now.</span><span class="cms-editor__spacer"></span><button type="button" class="btn btn--primary btn--sm" id="cms-revision-restore">Restore this version</button><button type="button" class="btn btn--ghost btn--sm" id="cms-revision-close">Close</button></div>
+      <div class="cms-revision" id="cms-revision-body"></div>
     </div>
   </div>
   <div id="cms-media" class="cms-media" hidden>

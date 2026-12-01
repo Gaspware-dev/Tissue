@@ -40,7 +40,7 @@ class CmsPublish
     }
 
     /** Fields whose before and after values the activity log shows for an edited post. */
-    private const AUDITED_FIELDS = ['title', 'slug', 'status', 'published_at', 'excerpt', 'featured_image', 'author_name', 'categories', 'tags', 'seo_title', 'seo_description', 'robots'];
+    private const AUDITED_FIELDS = ['title', 'slug', 'status', 'published_at', 'excerpt', 'featured_image', 'author_name', 'categories', 'tags', 'series', 'pinned', 'seo_title', 'seo_description', 'robots'];
 
     /**
      * details.changes for audit(): field => [before, after] for the fields that changed, cut to
@@ -53,7 +53,7 @@ class CmsPublish
     public static function auditChanges(?array $before, array $after): array
     {
         $flat = static function (mixed $v): string {
-            $text = is_array($v) ? implode(', ', array_map('strval', $v)) : trim((string) $v);
+            $text = is_array($v) ? implode(', ', array_map('strval', $v)) : (is_bool($v) ? ($v ? 'yes' : 'no') : trim((string) $v));
             return mb_strlen($text) > 120 ? mb_substr($text, 0, 117) . '…' : $text;
         };
         $out = [];
@@ -370,6 +370,88 @@ HTML;
             'author' => trim((string) ($post['author_name'] ?? '')),
             'categories' => self::labels($post['categories'] ?? []),
             'tags' => self::labels($post['tags'] ?? []),
+            'pinned' => !empty($post['pinned']),
+        ];
+    }
+
+    /**
+     * Pinned posts first, each group keeping its order (newest first). Used for posts.html,
+     * posts/index.json, the tag and category pages, and the Latest posts block.
+     *
+     * @param list<array<string, mixed>> $posts
+     * @return list<array<string, mixed>>
+     */
+    public static function pinnedFirst(array $posts): array
+    {
+        $pinned = [];
+        $rest = [];
+        foreach ($posts as $post) {
+            if (!empty($post['pinned'])) {
+                $pinned[] = $post;
+            } else {
+                $rest[] = $post;
+            }
+        }
+        return array_merge($pinned, $rest);
+    }
+
+    /** The key two series names share when they differ only in case and punctuation. */
+    public static function seriesKey(string $name): string
+    {
+        return self::termSlug($name);
+    }
+
+    /**
+     * The series $post belongs to: every listed CMS post with the same series name, oldest
+     * first, so part 1 is the first one published. A post that is not listed yet (a preview)
+     * is placed by its date. Null when the post is in no series.
+     *
+     * @param list<array<string, mixed>> $listed
+     * @param array<string, mixed> $post
+     * @return array{name: string, part: int, total: int, parts: list<array<string, mixed>>, previous: array<string, mixed>|null, next: array<string, mixed>|null}|null
+     */
+    public static function series(array $listed, array $post): ?array
+    {
+        $name = trim((string) ($post['series'] ?? ''));
+        if ($name === '' || self::seriesKey($name) === '') {
+            return null;
+        }
+        $key = self::seriesKey($name);
+        $file = self::postFile($post);
+        $parts = [];
+        $seen = false;
+        foreach ($listed as $row) {
+            // Hand-made files and listed pages have no series.
+            if (isset($row['source']) || self::seriesKey((string) ($row['series'] ?? '')) !== $key) {
+                continue;
+            }
+            if ($file !== '' && self::postFile($row) === $file) {
+                $row = $post;
+                $row['__current'] = true;
+                $seen = true;
+            }
+            $parts[] = $row;
+        }
+        if (!$seen) {
+            $parts[] = $post + ['__current' => true];
+        }
+        usort($parts, static function (array $a, array $b): int {
+            return [(string) ($a['published_at'] ?? ''), (int) ($a['id'] ?? 0)] <=> [(string) ($b['published_at'] ?? ''), (int) ($b['id'] ?? 0)];
+        });
+        $index = 0;
+        foreach ($parts as $i => $row) {
+            if (!empty($row['__current'])) {
+                $index = $i;
+            }
+            unset($parts[$i]['__current']);
+        }
+        return [
+            'name' => $name,
+            'part' => $index + 1,
+            'total' => count($parts),
+            'parts' => $parts,
+            'previous' => $parts[$index - 1] ?? null,
+            'next' => $parts[$index + 1] ?? null,
         ];
     }
 

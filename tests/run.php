@@ -321,6 +321,7 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'author' => 'Ada',
     'categories' => ['News'],
     'tags' => ['launch'],
+    'pinned' => false,
 ], 'index item fields');
 
 $json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
@@ -436,7 +437,7 @@ check(!array_key_exists('nope', $clean), 'design drops unknown keys');
 checkSame(CmsDesign::clean(null), CmsDesign::defaults(), 'design defaults when nothing is stored');
 check(array_keys(CmsDesign::clean([])) === array_column(CmsDesign::schema(), 'key'), 'design covers every option');
 // These options are applied in PHP (dates, headings, which pages exist), not read by a template.
-$phpOptions = ['list_heading', 'taxonomy_pages', 'tag_heading', 'category_heading', 'date_format', 'date_show_time', 'reading_time_label'];
+$phpOptions = ['series_label', 'list_heading', 'taxonomy_pages', 'tag_heading', 'category_heading', 'date_format', 'date_show_time', 'reading_time_label'];
 foreach (CmsDesign::schema() as $option) {
     if (in_array($option['key'], $phpOptions, true)) {
         continue;
@@ -573,6 +574,31 @@ $changes = CmsPublish::auditChanges(['title' => 'Old', 'status' => 'draft', 'tag
 check($changes['title'] === ['Old', 'New'] && $changes['tags'] === ['a', 'a, b'] && !isset($changes['status']) && isset($changes['body']), 'audit changes list what changed');
 check(CmsPublish::auditChanges(null, ['title' => 'T'])['title'] === ['', 'T'], 'audit changes for a new post');
 check(CmsPublish::postPath(['path' => 'about.html', 'file' => 'x']) === 'about.html', 'listed pages keep their own address');
+
+// Pinned posts and series
+$rows = [
+    ['id' => 1, 'title' => 'One', 'file' => 'one', 'published_at' => '2026-01-01 10:00:00', 'series' => 'Trip'],
+    ['id' => 2, 'title' => 'Two', 'file' => 'two', 'published_at' => '2026-01-02 10:00:00', 'pinned' => true],
+    ['id' => 3, 'title' => 'Three', 'file' => 'three', 'published_at' => '2026-01-03 10:00:00', 'series' => 'trip'],
+    ['id' => 4, 'title' => 'Four', 'file' => 'four', 'published_at' => '2026-01-04 10:00:00', 'pinned' => true],
+    ['title' => 'Hand-made', 'file' => 'hand', 'published_at' => '2026-01-05 10:00:00', 'series' => 'Trip', 'source' => 'file'],
+];
+$newestFirst = array_reverse($rows);
+checkSame(array_column(CmsPublish::pinnedFirst($newestFirst), 'title'), ['Four', 'Two', 'Hand-made', 'Three', 'One'], 'pinned posts first, each group newest first');
+$series = CmsPublish::series($newestFirst, $rows[2]);
+check($series !== null && $series['part'] === 2 && $series['total'] === 2 && array_column($series['parts'], 'title') === ['One', 'Three'], 'series: oldest first, names match across case, hand-made files left out');
+check($series['previous']['title'] === 'One' && $series['next'] === null, 'series: previous and next part');
+check(CmsPublish::series($newestFirst, $rows[1]) === null, 'no series without a name');
+$draft = ['id' => 9, 'title' => 'Draft part', 'file' => '', 'published_at' => '2026-01-02 12:00:00', 'series' => 'Trip'];
+$preview = CmsPublish::series($newestFirst, $draft);
+check($preview['part'] === 2 && $preview['total'] === 3 && $preview['next']['title'] === 'Three', 'series: an unlisted post is placed by its date');
+checkSame(CmsDesign::seriesLabel('Part {n} of {total} in “{series}”', 2, 5, 'Trip'), 'Part 2 of 5 in “Trip”', 'series label');
+checkSame(CmsBlocks::data(CmsBlocks::LATEST, ['limit' => 2], [['title' => 'new'], ['title' => 'old', 'pinned' => true]], $href, '/p')['posts'][0]['title'], 'old', 'latest posts: pinned first');
+
+// Revisions keep the editor fields only
+$rev = CmsStore::revisionFields(['id' => 3, 'file' => 'x', 'title' => 'T', 'tags' => 'a, b', 'pinned' => 1, 'body_markdown' => '**hi**', 'body_html' => '']);
+check($rev['title'] === 'T' && $rev['tags'] === ['a', 'b'] && $rev['pinned'] === true && !isset($rev['file']) && str_contains($rev['body_html'], '<strong>hi</strong>'), 'revision fields');
+check(CmsPublish::auditChanges(['pinned' => false, 'series' => ''], ['pinned' => true, 'series' => 'Trip'])['pinned'] === ['no', 'yes'], 'audit shows pins and series');
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");

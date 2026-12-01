@@ -24,6 +24,90 @@ class CmsStore
         $this->api->setOption('posts', array_values($posts));
     }
 
+    /** Posts in the trash, each with trashed_at. They are off the site and purged after TRASH_DAYS. */
+    public const TRASH_DAYS = 30;
+
+    /** Saved versions kept per post. */
+    public const REVISIONS_KEEP = 25;
+
+    /** @return list<array<string, mixed>> */
+    public function trash(): array
+    {
+        return $this->list('trash');
+    }
+
+    /** @param list<array<string, mixed>> $posts */
+    public function saveTrash(array $posts): void
+    {
+        $this->api->setOption('trash', $posts === [] ? null : array_values($posts));
+    }
+
+    /**
+     * Earlier versions of a post, newest first.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function revisions(int $postId): array
+    {
+        return $postId > 0 ? $this->list('rev_' . $postId) : [];
+    }
+
+    /**
+     * Keep $before as a revision of the post, unless it matches the newest one already kept.
+     *
+     * @param array<string, mixed> $before the stored post before this save
+     */
+    public function addRevision(array $before, string $savedBy = ''): void
+    {
+        $id = (int) ($before['id'] ?? 0);
+        if ($id < 1) {
+            return;
+        }
+        $snapshot = self::revisionFields($before);
+        $list = $this->revisions($id);
+        if ($list !== [] && self::revisionFields($list[0]) === $snapshot) {
+            return;
+        }
+        $snapshot['rev'] = (int) ($list[0]['rev'] ?? 0) + 1;
+        $snapshot['saved_at'] = (string) ($before['updated_at'] ?? date('Y-m-d H:i:s'));
+        $snapshot['saved_by'] = (string) ($before['updated_by'] ?? $savedBy);
+        array_unshift($list, $snapshot);
+        $this->api->setOption('rev_' . $id, array_slice($list, 0, self::REVISIONS_KEEP));
+    }
+
+    public function dropRevisions(int $postId): void
+    {
+        if ($postId > 0) {
+            $this->api->setOption('rev_' . $postId, null);
+        }
+    }
+
+    /** Fields a revision keeps: what the editor shows, not the file name or ids. */
+    public const REVISION_FIELDS = ['title', 'slug', 'status', 'body_html', 'excerpt', 'featured_image', 'author_name', 'author_url', 'categories', 'tags', 'series', 'pinned', 'published_at', 'seo_title', 'seo_description', 'og_image', 'canonical_url', 'robots'];
+
+    /**
+     * @param array<string, mixed> $post
+     * @return array<string, mixed>
+     */
+    public static function revisionFields(array $post): array
+    {
+        $out = [];
+        foreach (self::REVISION_FIELDS as $field) {
+            $value = $post[$field] ?? null;
+            if ($field === 'pinned') {
+                $value = !empty($value);
+            } elseif ($field === 'categories' || $field === 'tags') {
+                $value = self::stringList($value ?? []);
+            } elseif ($field === 'body_html' && ($value ?? '') === '' && ($post['body_markdown'] ?? '') !== '') {
+                $value = CmsMarkdown::toHtml((string) $post['body_markdown']);
+            } else {
+                $value = $value === null ? '' : (string) $value;
+            }
+            $out[$field] = $value;
+        }
+        return $out;
+    }
+
     /** @return list<array<string, mixed>> */
     public function sources(): array
     {
