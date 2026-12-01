@@ -12,11 +12,16 @@ require_once __DIR__ . '/src/CmsScan.php';
 require_once __DIR__ . '/src/CmsBlocks.php';
 require_once __DIR__ . '/src/CmsContent.php';
 require_once __DIR__ . '/src/CmsImport.php';
+require_once __DIR__ . '/src/CmsOutside.php';
+require_once __DIR__ . '/src/CmsPodcast.php';
+require_once __DIR__ . '/src/CmsOutsideTrait.php';
 require_once __DIR__ . '/src/CmsPosts.php';
 require_once __DIR__ . '/src/CmsMigrate.php';
 
 class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 {
+    use CmsOutsideFeatures;
+
     /** Option that lists every site file the CMS has written, relative to the site root. */
     private const WRITTEN_PATHS = 'written_paths';
 
@@ -32,6 +37,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         CmsPosts::register($api, $this->postTemplateId($api));
         $this->registerRoutes($api);
         $this->registerPostKind($api);
+        $this->registerOutside($api);
 
         $api->filter('compile.blocks', function (mixed $value, array $context) use ($api): mixed {
             unset($context);
@@ -695,6 +701,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $site = $api->site();
             $tags[] = '<link rel="alternate" type="application/rss+xml" title="' . $esc(trim((string) ($site['title'] ?? '') . ' posts')) . '" href="' . $esc($api->publicPath('feed.xml')) . '">';
         }
+        $tags = $this->outsideHeadTags($api, $tags);
         // The page may be a draft until this publish finishes, so look at its fields, not the list.
         $id = (int) ($meta['id'] ?? 0);
         $post = null;
@@ -985,7 +992,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         foreach ($this->cmsFileNames($api) as $name) {
             $paths[] = 'posts/' . $name . '.html';
         }
-        array_push($paths, CmsPublish::INDEX_PATH, CmsPublish::JSON_PATH, 'posts/index.html', 'feed.xml');
+        array_push($paths, CmsPublish::INDEX_PATH, CmsPublish::JSON_PATH, 'posts/index.html', 'feed.xml', 'podcast.xml');
         foreach ($api->listSiteFiles('posts', true) as $item) {
             if (($item['type'] ?? '') === 'file') {
                 $paths[] = (string) $item['path'];
@@ -1727,6 +1734,12 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         return (int) $other;
     }
 
+    private function cleanAudio(string $path): string
+    {
+        $path = trim($path);
+        return preg_match('#^(https?://|uploads/)[^\s<>"\']+$#i', $path) === 1 ? $path : '';
+    }
+
     private function cleanPriority(mixed $value): string
     {
         if (!is_numeric($value) || (float) $value < 0 || (float) $value > 1) {
@@ -1754,7 +1767,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      * @param array<string, mixed> $options
      * @return array{html: string, toc: list<array<string, mixed>>}
      */
-    private function decorateBody(string $html, array $options, array $post = []): array
+    private function decorateBody(PluginApi $api, string $html, array $options, array $post = []): array
     {
         $out = CmsContent::render($html, [
             'anchors' => !empty($options['post_anchors']),
@@ -1766,6 +1779,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         if (trim((string) ($post['password'] ?? '')) !== '') {
             $out['html'] = CmsContent::protect($out['html'], (string) $post['password']);
             $out['toc'] = [];
+        } elseif ($post !== []) {
+            $out['html'] .= $this->outsideHtml($api, $post, $options);
         }
         return $out;
     }
@@ -1901,6 +1916,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'pinned' => !empty($body['pinned']) && $body['pinned'] !== 'false',
             'post_type' => in_array((string) ($body['post_type'] ?? ''), ['link', 'note'], true) ? (string) $body['post_type'] : 'article',
             'link_url' => $this->cleanLink((string) ($body['link_url'] ?? '')),
+            'audio_url' => $this->cleanAudio((string) ($body['audio_url'] ?? '')),
+            'audio_duration' => mb_substr(trim((string) ($body['audio_duration'] ?? '')), 0, 12),
+            'episode' => max(0, (int) ($body['episode'] ?? 0)),
             'coauthors' => CmsStore::stringList($body['coauthors'] ?? []),
             'priority' => $this->cleanPriority($body['priority'] ?? ''),
             'password' => mb_substr(trim((string) ($body['password'] ?? '')), 0, 200),
@@ -2524,6 +2542,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $write('posts/index.html', CmsPublish::redirectHtml($api->publicPath(CmsPublish::INDEX_PATH)));
         }
         $write('feed.xml', $this->feed($api, $listed));
+        $podcast = $this->podcastXml($api, $listed);
+        if ($podcast !== null) {
+            $write('podcast.xml', $podcast);
+        }
 
         // A page and a feed for each tag and category.
         if ($this->design($api)['taxonomy_pages']) {
@@ -2573,6 +2595,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $keep = [];
         foreach (array_unique($known) as $path) {
             if (isset($current[$path])) {
+                continue;
+            }
+            if ($path === 'podcast.xml') {
+                $api->removeSiteFile($path);
                 continue;
             }
             if (CmsPublish::isRetirable($path) && !$this->hostPageOwns($api, (string) preg_replace('/\.(html|xml)$/', '', $path))) {
@@ -2855,7 +2881,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 } catch (Throwable) {
                     // Keep the stored body.
                 }
-                $decorated = $this->decorateBody((string) $value['post']['body'], $options, $post);
+                $decorated = $this->decorateBody($api, (string) $value['post']['body'], $options, $post);
                 $value['post']['body'] = $decorated['html'];
                 $value['post']['toc'] = $decorated['toc'];
                 $value['post']['has_toc'] = $decorated['toc'] !== [];
@@ -2933,7 +2959,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     {
         $post['translations'] = $this->translationsOf($api, $post, $listed);
         $out = CmsPublish::templatePost($post, $api->publicPath(CmsPublish::postPath($post)), $options, $this->termHref($api, $options));
-        $decorated = $this->decorateBody((string) $out['body'], $options, $post);
+        $decorated = $this->decorateBody($api, (string) $out['body'], $options, $post);
         $out['body'] = $decorated['html'];
         $out['toc'] = $decorated['toc'];
         $out['has_toc'] = $decorated['toc'] !== [];
@@ -3460,6 +3486,7 @@ HTML;
         <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
         <select id="cms-template-pick" aria-label="Start from a template" hidden></select>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-calendar">Calendar</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-comments" data-cms-admin hidden>Comments <span id="cms-comments-count"></span></button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
       </div>
       <p class="muted">Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
@@ -3482,6 +3509,10 @@ HTML;
         <button type="button" class="btn btn--ghost btn--sm" id="cms-bulk-clear">Clear selection</button>
       </div>
       <p class="cms-trash-note" id="cms-trash-note" hidden><span>Posts in the trash are off the site and are deleted for good after 30 days. Restoring one brings it back as a draft.</span> <button type="button" class="btn btn--ghost btn--sm" id="cms-empty-trash">Empty trash</button></p>
+      <div class="cms-comments-panel" id="cms-comments-panel" hidden>
+        <h4>Comments waiting for approval</h4>
+        <ul class="cms-comments-list" id="cms-comments-list"></ul>
+      </div>
       <details class="cms-io">
         <summary>Import and export</summary>
         <div class="cms-io__row">
@@ -3634,6 +3665,18 @@ HTML;
               <small class="muted" id="cms-share-note">Publishes the draft at an address nobody can guess, hidden from search and the lists, until you turn it off.</small>
               <input type="text" id="cms-share-url" readonly hidden aria-label="Draft link">
             </div>
+          </details>
+          <details class="cms-side">
+            <summary>Podcast episode</summary>
+            <div class="contact-form__field"><label for="cms-post-audio">Audio file</label><input type="text" id="cms-post-audio" placeholder="uploads/episode.mp3"><small class="muted">Upload the file in the media library and paste its path. Posts with audio join the podcast feed when it is on in Post design.</small></div>
+            <div class="contact-form__field"><label for="cms-post-duration">Length</label><input type="text" id="cms-post-duration" placeholder="42 or 1:05:30"></div>
+            <div class="contact-form__field"><label for="cms-post-episode">Episode number</label><input type="number" id="cms-post-episode" min="0"></div>
+          </details>
+          <details class="cms-side">
+            <summary>Share and announce</summary>
+            <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-make-og">Make a social image</button></p>
+            <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-announce-mastodon">Post to Mastodon</button><button type="button" class="btn btn--ghost btn--sm" id="cms-announce-bluesky">Post to Bluesky</button><button type="button" class="btn btn--ghost btn--sm" id="cms-newsletter-draft">Email draft at Buttondown</button></p>
+            <small class="muted" id="cms-outside-note">Works on published posts, once the accounts are set under Plugins, CMS settings. Nothing is posted until you press a button.</small>
           </details>
           <details class="cms-side">
             <summary>Writing helpers</summary>

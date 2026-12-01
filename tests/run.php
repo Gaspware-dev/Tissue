@@ -11,6 +11,8 @@ require_once __DIR__ . '/../src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/../src/CmsScan.php';
 require_once __DIR__ . '/../src/CmsBlocks.php';
 require_once __DIR__ . '/../src/CmsContent.php';
+require_once __DIR__ . '/../src/CmsOutside.php';
+require_once __DIR__ . '/../src/CmsPodcast.php';
 
 $failures = 0;
 
@@ -632,6 +634,21 @@ checkSame($off['html'], '<h2 id="only">Only</h2>', 'content: anchors can be off'
 $stats = CmsContent::analyze('<p>' . str_repeat('This is a short sentence. ', 40) . '<img src="/x.jpg"></p>', ['title' => 'A decent post title here', 'tags' => ['a']]);
 check($stats['words'] === 200 && count($stats['missing_alt']) === 1 && $stats['readability']['score'] > 60, 'content: analysis counts words, alt text, readability');
 check($stats['seo']['total'] === 8 && $stats['seo']['passed'] >= 2, 'content: SEO checklist');
+
+// Outside world: social text, podcast helpers, mentions, share links
+$status = CmsOutside::statusText(str_repeat('Long title ', 60), 'https://x.test/p.html', ['Web Dev', 'php', 'a b c', 'four', 'five']);
+check(mb_strlen($status) <= 500 && str_contains($status, 'https://x.test/p.html') && str_contains($status, '#WebDev') && !str_contains($status, '#five'), 'status text fits and keeps the link and four tags');
+$bsky = CmsOutside::blueskyRecord('Åpent brev', 'https://x.test/å.html');
+checkSame(substr($bsky['text'], $bsky['facets'][0]['index']['byteStart'], $bsky['facets'][0]['index']['byteEnd'] - $bsky['facets'][0]['index']['byteStart']), 'https://x.test/å.html', 'bluesky link facet counts bytes');
+checkSame(CmsPodcast::duration('75'), '01:15:00', 'podcast minutes');
+checkSame(CmsPodcast::duration('1:05:30'), '01:05:30', 'podcast hours');
+checkSame(CmsPodcast::duration('soon'), '', 'podcast duration rejects text');
+checkSame(CmsPodcast::mimeFor('uploads/a.M4A'), 'audio/mp4', 'podcast mime from extension');
+check(str_contains(CmsOutside::shareButtons('https://x.test/p', 'Hi', ['mastodon', 'bluesky', 'nope'], 'Share', 'fosstodon.org'), 'https://fosstodon.org/share?text='), 'share links use the configured Mastodon server');
+checkSame(CmsOutside::shareButtons('https://x.test/p', 'Hi', ['nope']), '', 'no known service, no share links');
+checkSame(CmsOutside::newsletterForm('bad name!'), '', 'newsletter form rejects a bad name');
+checkSame(CmsOutside::plausibleScript('plausible.io', 'not a host'), '', 'Plausible script rejects a bad site');
+check(str_contains(CmsOutside::mentions([['author' => '', 'url' => 'https://a.test/x', 'type' => 'in-reply-to', 'text' => 'Reply', 'at' => '']]), 'a.test</a> replied: Reply'), 'mentions fall back to the host name');
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");
