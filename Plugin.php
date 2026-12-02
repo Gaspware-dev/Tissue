@@ -1686,6 +1686,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'posts_url' => $api->publicPath(CmsPublish::INDEX_PATH),
                 'extended' => self::extended($api),
                 'languages' => (array) ($api->languages()['items'] ?? []),
+                'podcast' => !empty($this->design($api)['podcast_enabled']),
             ];
         });
 
@@ -3733,9 +3734,11 @@ HTML;
       <header class="cms-editor__bar">
         <button type="button" class="btn btn--ghost btn--sm" id="cms-editor-back">← All posts</button>
         <span class="cms-pill" id="cms-editor-state">Draft</span>
+        <button type="button" class="cms-pill cms-pill--check" id="cms-check-badge" title="Open the writing checks" hidden></button>
         <span class="muted cms-editor__saved" id="cms-editor-saved" aria-live="polite"></span>
         <span class="cms-editor__spacer"></span>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-focus-post" title="Hide the studio around the editor (Esc leaves)">Focus</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-split-post" aria-pressed="false" title="Show the post as it will look beside the text">Live preview</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-preview-post">Preview</button>
         <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post" title="Save (Ctrl or Cmd + S)">Save</button>
         <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Save and publish (Ctrl or Cmd + Enter)">Save and publish</button>
@@ -3748,16 +3751,24 @@ HTML;
       <div class="cms-editor__layout">
         <div class="cms-editor__main">
           <textarea id="cms-post-title" class="cms-editor__title" rows="1" placeholder="Title" aria-label="Title" spellcheck="true"></textarea>
-          <p class="cms-editor__address muted" id="cms-post-address"></p>
+          <p class="cms-editor__address muted" id="cms-post-address">
+            <span data-addr-fixed hidden><a data-addr-link href="#" target="_blank" rel="noopener"></a> <small>The address stays the same after the post is published, even if the slug changes.</small></span>
+            <span data-addr-new><span data-addr-prefix></span><input type="text" id="cms-address-slug" class="cms-editor__slug" aria-label="Slug (the post’s address)" placeholder="slug" size="22" autocomplete="off"><span data-addr-suffix></span> <small>The address is fixed when the post first goes live.</small></span>
+          </p>
           <div class="cms-md-tools">
             <button type="button" class="btn btn--ghost btn--sm" id="cms-insert-image">Insert image</button>
             <button type="button" class="btn btn--ghost btn--sm" id="cms-upload-image">Upload image</button>
             <input type="file" id="cms-upload-image-file" accept="image/*" multiple hidden>
             <span class="muted">or drop or paste images into the text</span>
-            <select id="cms-snippet-pick" aria-label="Insert a snippet" hidden></select>
-            <input type="text" id="cms-snippet-name" placeholder="Snippet name" aria-label="Name for a new snippet or template">
-            <button type="button" class="btn btn--ghost btn--sm" id="cms-snippet-save" title="Keep the selected text as a snippet">Save selection</button>
-            <button type="button" class="btn btn--ghost btn--sm" id="cms-template-save" title="Keep the whole text as a template for new posts">Save as template</button>
+            <details class="cms-menu" id="cms-snippet-menu">
+              <summary class="btn btn--ghost btn--sm">Snippets</summary>
+              <div class="cms-menu__body">
+                <select id="cms-snippet-pick" aria-label="Insert a snippet" hidden></select>
+                <input type="text" id="cms-snippet-name" placeholder="Name for a new snippet" aria-label="Name for a new snippet or template">
+                <button type="button" class="btn btn--ghost btn--sm" id="cms-snippet-save" title="Keep the selected text as a snippet">Save selection</button>
+                <button type="button" class="btn btn--ghost btn--sm" id="cms-template-save" title="Keep the whole text as a template for new posts">Save as template</button>
+              </div>
+            </details>
           </div>
           <div class="quill-field cms-body-editor" id="cms-body-editor" hidden></div>
           <textarea id="cms-post-body" class="code-textarea" rows="24" spellcheck="false" placeholder="&lt;p&gt;Write the post here.&lt;/p&gt;" aria-label="Body"></textarea>
@@ -3833,14 +3844,14 @@ HTML;
             <div class="contact-form__field" id="cms-lang-field" hidden><label for="cms-post-lang">Language</label><select id="cms-post-lang"></select></div>
             <div class="contact-form__field" id="cms-translation-field" hidden><label for="cms-post-translation">Translation of</label><select id="cms-post-translation"></select><small class="muted">Links this post to the same text in another language.</small></div>
             <div class="contact-form__field"><label for="cms-post-priority">Sitemap priority</label><input type="number" id="cms-post-priority" min="0" max="1" step="0.1" placeholder="Default"><small class="muted">0 to 1. Leave empty for the default.</small></div>
-            <div class="contact-form__field"><label for="cms-post-password">Password</label><input type="text" id="cms-post-password" autocomplete="off" placeholder="None"><small class="muted">The text is encrypted on the page and opens with the password in the visitor’s browser (https only). The post stays out of search, the feed and the sitemap. Anyone who can edit posts can read the password.</small></div>
+            <div class="contact-form__field"><label for="cms-post-password">Password</label><input type="text" id="cms-post-password" autocomplete="off" placeholder="None"><small class="muted" title="The text is encrypted on the page and opens with the password in the visitor’s browser (https only). The post stays out of search, the feed and the sitemap. Anyone who can edit posts can read the password.">Encrypts the post. It stays out of search, the feed and the sitemap. Hover for details.</small></div>
             <div class="contact-form__field" id="cms-share-field"><label>Draft link</label>
               <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-share-toggle">Share a link</button></p>
               <small class="muted" id="cms-share-note">Publishes the draft at an address nobody can guess, hidden from search and the lists, until you turn it off.</small>
               <input type="text" id="cms-share-url" readonly hidden aria-label="Draft link">
             </div>
           </details>
-          <details class="cms-side">
+          <details class="cms-side" id="cms-podcast-box" hidden>
             <summary>Podcast episode</summary>
             <div class="contact-form__field"><label for="cms-post-audio">Audio file</label><input type="text" id="cms-post-audio" placeholder="uploads/episode.mp3"><small class="muted">Upload the file in the media library and paste its path. Posts with audio join the podcast feed when it is on in Post design.</small></div>
             <div class="contact-form__field"><label for="cms-post-duration">Length</label><input type="text" id="cms-post-duration" placeholder="42 or 1:05:30"></div>
@@ -3852,7 +3863,7 @@ HTML;
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-announce-mastodon">Post to Mastodon</button><button type="button" class="btn btn--ghost btn--sm" id="cms-announce-bluesky">Post to Bluesky</button><button type="button" class="btn btn--ghost btn--sm" id="cms-newsletter-draft">Email draft at Buttondown</button></p>
             <small class="muted" id="cms-outside-note">Works on published posts, once the accounts are set under Plugins, CMS settings. Nothing is posted until you press a button.</small>
           </details>
-          <details class="cms-side">
+          <details class="cms-side" id="cms-helpers-box">
             <summary>Writing helpers</summary>
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-run-check">Check the post</button><button type="button" class="btn btn--ghost btn--sm" id="cms-check-links">Also check links</button></p>
             <div class="cms-check-out muted" id="cms-check-out" aria-live="polite">Word count, readability, an SEO checklist and missing alt text.</div>
@@ -3863,6 +3874,12 @@ HTML;
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-open-history">Version history</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-comments">Comments</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-review">Review</button></p>
           </details>
           <p class="cms-side__danger"><button type="button" class="btn btn--ghost btn--sm" id="cms-duplicate-post">Duplicate</button> <button type="button" class="btn btn--ghost btn--sm" id="cms-delete-post">Move to trash</button></p>
+        </aside>
+        <aside class="cms-editor__split" id="cms-split" aria-label="Live preview" hidden>
+          <div class="cms-split__bar"><strong>Preview</strong>
+            <span class="cms-seg cms-seg--small" data-cms-devices role="group" aria-label="Preview width"><button type="button" class="is-active" data-device="desktop">Desktop</button><button type="button" data-device="tablet">Tablet</button><button type="button" data-device="mobile">Mobile</button></span>
+          </div>
+          <iframe id="cms-split-frame" title="Live preview" sandbox="allow-same-origin allow-scripts"></iframe>
         </aside>
       </div>
     </form>
@@ -3936,7 +3953,7 @@ HTML;
   </section>
   <div id="cms-post-preview-modal" class="cms-media cms-preview" hidden>
     <div class="cms-media__panel cms-preview__panel">
-      <div class="cms-media__bar"><strong>Preview</strong><span class="muted" id="cms-preview-note">How the post will look on the site. Nothing is saved or published.</span><button type="button" class="btn btn--ghost btn--sm" id="cms-preview-close">Close</button></div>
+      <div class="cms-media__bar"><strong>Preview</strong><span class="cms-seg cms-seg--small" data-cms-devices role="group" aria-label="Preview width"><button type="button" class="is-active" data-device="desktop">Desktop</button><button type="button" data-device="tablet">Tablet</button><button type="button" data-device="mobile">Mobile</button></span><span class="muted" id="cms-preview-note">How the post will look on the site. Nothing is saved or published.</span><button type="button" class="btn btn--ghost btn--sm" id="cms-preview-close">Close</button></div>
       <iframe id="cms-preview-frame" title="Post preview" sandbox="allow-same-origin allow-scripts"></iframe>
     </div>
   </div>

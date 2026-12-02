@@ -448,3 +448,25 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-side[open] .cms-side__sum { display: none; }
 .cms-bulk { position: sticky; bottom: 0; z-index: 4; box-shadow: 0 -2px 10px rgba(0, 0, 0, .12); }
 .cms-table__actions .btn { padding: .15rem .6rem; font-size: .8rem; min-height: 0; line-height: 1.4; }
+
+/* Check badge, snippets menu, address slug, live preview, drop target. */
+.cms-pill--check { border: 0; cursor: pointer; background: #dff0e3; color: #2f7a46; font-family: inherit; }
+.cms-pill--check.is-bad { background: #fbefd6; color: #8a5a00; }
+.cms-pill--check[hidden] { display: none; }
+.cms-menu { position: relative; display: inline-block; }
+.cms-menu > summary { list-style: none; cursor: pointer; display: inline-block; }
+.cms-menu > summary::-webkit-details-marker { display: none; }
+.cms-menu__body { position: absolute; z-index: 6; top: 100%; left: 0; margin-top: .25rem; display: grid; gap: .4rem; min-width: 14rem; padding: .6rem; border: 1px solid var(--color-border, #d7d2c8); border-radius: var(--radius-md, 8px); background: var(--surface); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
+.cms-menu__body select, .cms-menu__body input { width: 100%; box-sizing: border-box; }
+.cms-editor__slug { font: inherit; font-size: .82rem; padding: .05rem .35rem; border: 1px dashed var(--color-border, #d7d2c8); border-radius: 4px; background: transparent; color: inherit; }
+.cms-editor__slug:focus { border-style: solid; }
+.cms-editor__layout.is-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.cms-editor__layout.is-split .cms-editor__main { max-width: none; margin: 0; }
+.cms-editor__split { position: sticky; top: 4rem; height: calc(100vh - 5rem); display: flex; flex-direction: column; gap: .5rem; }
+.cms-editor__split[hidden] { display: none; }
+.cms-split__bar { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+#cms-split-frame { flex: 1; width: 100%; margin: 0 auto; border: 1px solid var(--color-border, #d7d2c8); border-radius: var(--radius-md, 8px); background: #fff; }
+.cms-preview #cms-preview-frame { margin: 0 auto; }
+.cms-side.is-drop { outline: 2px dashed var(--color-brand-red, #b3382c); outline-offset: 2px; }
+@media (max-width: 900px) { .cms-editor__layout.is-split { grid-template-columns: minmax(0, 1fr); } .cms-editor__split { position: static; height: 70vh; } }
+.cms-editor__side[hidden] { display: none; }

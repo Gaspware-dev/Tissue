@@ -87,7 +87,7 @@ function wireWorkspace(sneeze, root, editors) {
   };
 
   let toastTimer = 0;
-  const toast = (message, undo = null) => {
+  const toast = (message, undo = null, label = 'Undo') => {
     let el = $('#cms-toast');
     if (!el) {
       el = document.createElement('div');
@@ -104,7 +104,7 @@ function wireWorkspace(sneeze, root, editors) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn btn--ghost btn--sm';
-      button.textContent = 'Undo';
+      button.textContent = label;
       button.addEventListener('click', async () => {
         el.hidden = true;
         try {
@@ -723,6 +723,10 @@ function wireWorkspace(sneeze, root, editors) {
     }
     renderSnippets();
   };
+  root.querySelector('#cms-snippet-menu')?.addEventListener('click', (event) => {
+    if (event.target.closest('#cms-snippet-save, #cms-template-save') === null) return;
+    setTimeout(() => { $('#cms-snippet-menu').open = false; }, 0);
+  });
   $('#cms-snippet-pick')?.addEventListener('change', (event) => {
     const item = snippets.find((row) => String(row.id) === event.target.value);
     event.target.value = '';
@@ -841,9 +845,25 @@ function wireWorkspace(sneeze, root, editors) {
 
   // Writing helpers: counts, readability, SEO checklist, alt text, link check.
   let checkTimer = 0;
-  const runCheck = async (links = false) => {
+  let trashing = false;
+  const badge = $('#cms-check-badge');
+  const showBadge = (report) => {
+    if (!badge) return;
+    const issues = report.seo.checks.filter((item) => !item.ok).length + report.missing_alt.length
+      + (report.link_results || []).filter((item) => !item.ok).length;
+    badge.hidden = false;
+    badge.textContent = issues ? `⚠ ${issues} to fix` : '✓ Checks pass';
+    badge.classList.toggle('is-bad', issues > 0);
+  };
+  badge?.addEventListener('click', () => {
+    const box = $('#cms-helpers-box');
+    if (!box) return;
+    box.open = true;
+    box.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  });
+  const runCheck = async (links = false, quiet = false) => {
     const out = $('#cms-check-out');
-    out.textContent = 'Checking…';
+    if (!quiet) out.textContent = 'Checking…';
     try {
       const payload = formPayload();
       const report = await call('posts/check', { method: 'POST', body: JSON.stringify({ ...payload, check_links: links }) });
@@ -853,8 +873,9 @@ function wireWorkspace(sneeze, root, editors) {
       out.innerHTML = `<p><strong>${report.words}</strong> words · ${report.reading_minutes} min read · readability ${report.readability.score} (${escapeHtml(report.readability.label)})</p>`
         + `<p>SEO: ${report.seo.passed} of ${report.seo.total}</p><ul class="cms-checklist">${rows}</ul>${alt}`
         + (linkRows ? `<p>Links</p><ul class="cms-checklist">${linkRows}</ul>` : '');
+      showBadge(report);
     } catch (error) {
-      out.textContent = error.message || 'The check did not run';
+      if (!quiet) out.textContent = error.message || 'The check did not run';
     }
   };
   $('#cms-run-check')?.addEventListener('click', () => runCheck(false));
@@ -943,6 +964,7 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-post-series').value = post.series || '';
     $('#cms-post-pinned').checked = !!post.pinned;
     $('#cms-post-audio').value = post.audio_url || '';
+    $('#cms-podcast-box').hidden = !(me.podcast || post.audio_url);
     $('#cms-post-duration').value = post.audio_duration || '';
     $('#cms-post-episode').value = post.episode || '';
     $('#cms-post-coauthors').value = (post.coauthors || []).join(', ');
@@ -993,11 +1015,19 @@ function wireWorkspace(sneeze, root, editors) {
     refreshSide();
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(autosave, 800);
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => runCheck(false, true), 3000);
+    scheduleSplit();
   };
   form.addEventListener('input', changed);
   form.addEventListener('change', changed);
-  window.addEventListener('beforeunload', () => {
-    if (!form.hidden) autosave();
+  window.addEventListener('beforeunload', (event) => {
+    if (form.hidden) return;
+    autosave();
+    if (dirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
   });
 
   const showDraftBanner = (draft) => {
@@ -1073,6 +1103,9 @@ function wireWorkspace(sneeze, root, editors) {
     setBaseline();
     showDraftBanner(localDraft(id || 0));
     loadRevisions();
+    if (badge) badge.hidden = true;
+    if (id) runCheck(false, true);
+    if (splitOn) renderSplit();
     window.scrollTo?.({ top: 0 });
     if (!id) {
       const template = snippets.find((row) => String($('#cms-template-pick')?.value || '') === String(row.id));
@@ -1086,9 +1119,16 @@ function wireWorkspace(sneeze, root, editors) {
   };
 
   const closeEditor = async () => {
+    const leftId = Number($('#cms-post-id').value || 0);
+    const leftDirty = dirty;
     if (dirty) autosave();
     clearTimeout(autosaveTimer);
+    clearTimeout(checkTimer);
+    if (leftDirty && !trashing) {
+      toast('Your edits are kept in this browser, but they are not saved to the site yet.', () => openEditor(leftId), 'Reopen');
+    }
     current = null;
+    if (splitOn) setSplit(false);
     showEditor(false);
     await loadPosts().catch((error) => note(error.message || 'Could not load posts', true));
     loadSnippets();
@@ -1206,7 +1246,12 @@ function wireWorkspace(sneeze, root, editors) {
     try {
       await trashWithUndo(Number(id), async () => {
         dirty = false;
-        await closeEditor();
+        trashing = true;
+        try {
+          await closeEditor();
+        } finally {
+          trashing = false;
+        }
       });
     } catch (error) {
       note(error.message || 'Could not move it to the trash', true);
@@ -1224,6 +1269,11 @@ function wireWorkspace(sneeze, root, editors) {
       event.preventDefault();
       body.focus?.();
     }
+  });
+
+  // The slug can be typed right under the title; it is the same value as the Slug field in the sidebar.
+  $('#cms-address-slug')?.addEventListener('input', (event) => {
+    $('#cms-post-slug').value = event.target.value;
   });
 
   // The sidebar notes that follow the form: status, address, schedule, series, SEO snippet.
@@ -1250,11 +1300,23 @@ function wireWorkspace(sneeze, root, editors) {
 
     const address = $('#cms-post-address');
     const file = current?.file;
+    const fixed = address.querySelector('[data-addr-fixed]');
+    const fresh = address.querySelector('[data-addr-new]');
+    const slugBox = $('#cms-address-slug');
     if (file && current?.address) {
-      address.innerHTML = `<a href="${escapeHtml(current.address)}" target="_blank" rel="noopener">${escapeHtml(current.address)}</a>`;
+      fixed.hidden = false;
+      fresh.hidden = true;
+      const link = address.querySelector('[data-addr-link]');
+      link.href = current.address;
+      link.textContent = current.address;
     } else {
-      const sample = `${slugify(payload.title) || 'title'}-${(payload.published_at || new Date().toISOString()).slice(0, 16).replace('T', '-').replace(/:/g, '').replace(/-(\d{4})$/, '-$1')}`;
-      address.textContent = `Gets its address when it first goes live: ${postsBase()}posts/${sample}.html`;
+      fixed.hidden = true;
+      fresh.hidden = false;
+      const stamp = (payload.published_at || new Date().toISOString()).slice(0, 16).replace('T', '-').replace(/:/g, '');
+      address.querySelector('[data-addr-prefix]').textContent = `${postsBase()}posts/`;
+      address.querySelector('[data-addr-suffix]').textContent = `-${stamp}.html`;
+      slugBox.placeholder = slugify(payload.title) || 'title';
+      if (document.activeElement !== slugBox) slugBox.value = $('#cms-post-slug').value;
     }
 
     const seriesNote = $('#cms-series-note');
@@ -1594,6 +1656,28 @@ function wireWorkspace(sneeze, root, editors) {
     changed();
   };
 
+  // Drop an image file on the featured image box to upload and use it.
+  const featuredBox = $('#cms-featured-figure')?.closest('details');
+  featuredBox?.addEventListener('dragover', (event) => {
+    if ([...(event.dataTransfer?.types || [])].includes('Files')) {
+      event.preventDefault();
+      featuredBox.classList.add('is-drop');
+    }
+  });
+  featuredBox?.addEventListener('dragleave', () => featuredBox.classList.remove('is-drop'));
+  featuredBox?.addEventListener('drop', async (event) => {
+    featuredBox.classList.remove('is-drop');
+    const files = [...(event.dataTransfer?.files || [])].filter((file) => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    try {
+      const [item] = await uploadImages(files.slice(0, 1));
+      if (item) setFeatured(item);
+    } catch (error) {
+      note(error.message || 'Upload failed', true);
+    }
+  });
+
   $('#cms-pick-featured')?.addEventListener('click', async () => {
     try {
       const item = await pickImage();
@@ -1645,6 +1729,52 @@ function wireWorkspace(sneeze, root, editors) {
     const files = Array.from(bodyFile.files || []);
     bodyFile.value = '';
     await insertUploaded(files, range);
+  });
+
+  // Live preview beside the text: the same render as Preview, refreshed after typing stops.
+  let splitOn = false;
+  let splitTimer = 0;
+  const splitPane = $('#cms-split');
+  const splitFrame = $('#cms-split-frame');
+  const sidePane = $('.cms-editor__side', root);
+  async function renderSplit() {
+    if (!splitOn || !splitFrame) return;
+    const payload = formPayload();
+    if (!payload.title) {
+      splitFrame.srcdoc = '<p style="font:16px system-ui;color:#777;padding:1rem">Give the post a title to see it here.</p>';
+      return;
+    }
+    try {
+      const data = await call('posts/preview', { method: 'POST', body: JSON.stringify(payload) });
+      splitFrame.srcdoc = data.html || '';
+    } catch (error) {
+      note(error.message || 'Preview failed', true);
+    }
+  }
+  function scheduleSplit() {
+    if (!splitOn) return;
+    clearTimeout(splitTimer);
+    splitTimer = setTimeout(renderSplit, 1500);
+  }
+  function setSplit(on) {
+    splitOn = on;
+    clearTimeout(splitTimer);
+    if (splitPane) splitPane.hidden = !on;
+    if (sidePane) sidePane.hidden = on;
+    $('.cms-editor__layout', root)?.classList.toggle('is-split', on);
+    const toggle = $('#cms-split-post');
+    toggle?.setAttribute('aria-pressed', String(on));
+    toggle?.classList.toggle('is-active', on);
+    if (on) renderSplit();
+  }
+  $('#cms-split-post')?.addEventListener('click', () => setSplit(!splitOn));
+  const DEVICE_WIDTH = { desktop: '100%', tablet: '768px', mobile: '390px' };
+  root.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-cms-devices] [data-device]');
+    if (!button) return;
+    button.parentElement.querySelectorAll('[data-device]').forEach((el) => el.classList.toggle('is-active', el === button));
+    const frame = button.closest('.cms-preview__panel, .cms-editor__split')?.querySelector('iframe');
+    if (frame) frame.style.maxWidth = DEVICE_WIDTH[button.dataset.device] || '100%';
   });
 
   // Preview the post as it is in the form, in the real Post template.
