@@ -128,6 +128,16 @@ function wireWorkspace(sneeze, root, editors) {
     return data;
   };
 
+  // The segmented buttons are tabs: keep role and aria-selected in step with the highlighted one.
+  const syncTabs = () => {
+    root.querySelectorAll('[role="tablist"] > button').forEach((button) => {
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(button.classList.contains('is-active')));
+    });
+  };
+  syncTabs();
+  new MutationObserver(syncTabs).observe(root, { subtree: true, attributes: true, attributeFilter: ['class'] });
+
   let design = null;
   const showTab = (name) => {
     root.querySelectorAll('#cms-tabs button').forEach((item) => {
@@ -913,7 +923,7 @@ function wireWorkspace(sneeze, root, editors) {
         const movable = !isLive(post);
         return `<button type="button" class="cms-cal__post cms-status--${isScheduled(post) ? 'scheduled' : post.status}" data-cal-open="${post.id}"${movable ? ` draggable="true" data-cal-drag="${post.id}"` : ''} title="${escapeHtml(statusLabel(post))}">${escapeHtml(post.title || '(no title)')}</button>`;
       }).join('');
-      html += `<div class="cms-cal__cell${key === dayKey(new Date()) ? ' is-today' : ''}" data-cal-day="${key}"><span class="cms-cal__num">${day}</span>${items}</div>`;
+      html += `<div class="cms-cal__cell${key === dayKey(new Date()) ? ' is-today' : ''}" data-cal-day="${key}" tabindex="0" aria-label="${key}. Press Enter to start a draft on this day."><span class="cms-cal__num">${day}</span>${items}</div>`;
     }
     host.innerHTML = html;
   };
@@ -946,6 +956,9 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-post-published-at').dispatchEvent(new Event('change', { bubbles: true }));
   });
   // Keyboard alternative to dragging: Shift with the arrow keys moves a focused draft or scheduled post.
+  $('#cms-calendar-grid')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target.matches('[data-cal-day]')) event.target.click();
+  });
   $('#cms-calendar-grid')?.addEventListener('keydown', async (event) => {
     const button = event.target.closest('[data-cal-drag]');
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];

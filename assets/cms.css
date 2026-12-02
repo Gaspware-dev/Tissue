@@ -486,3 +486,11 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-cal-dot.is-published { background: rgba(22, 163, 74, .7); }
 .cms-cal__cell[data-cal-day] { cursor: cell; }
 .cms-post-empty { padding: 1.25rem 0; }
+
+/* Keyboard focus is always visible. */
+.cms-table__title:focus-visible, .cms-sort:focus-visible, .cms-seg button:focus-visible, .cms-tabs button:focus-visible,
+.cms-cal__post:focus-visible, .cms-cal__cell:focus-visible, .cms-side summary:focus-visible, .cms-menu > summary:focus-visible,
+.cms-pill--check:focus-visible, .cms-editor__slug:focus-visible, .cms-toast .btn:focus-visible {
+  outline: 2px solid var(--color-brand-red, #b3382c);
+  outline-offset: 2px;
+}
