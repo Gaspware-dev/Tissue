@@ -1256,7 +1256,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
             $this->purgeExpiredTrash($api, $store);
             return [
-                'posts' => array_map([$this, 'withSchedule'], $this->sortedPosts($store->posts())),
+                'posts' => array_map(function (array $post) use ($api): array {
+                    $post = $this->withSchedule($post);
+                    $post['address'] = !empty($post['file']) ? $api->publicPath(CmsPublish::postPath($post)) : '';
+                    return $post;
+                }, $this->sortedPosts($store->posts())),
                 'trash_count' => count($store->trash()),
             ];
         });
@@ -1577,6 +1581,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                     'id' => $post['id'],
                     'slug' => $post['slug'],
                     'path' => CmsPublish::postPath($post),
+                    'address' => $api->publicPath(CmsPublish::postPath($post)),
+                    'title' => (string) ($post['title'] ?? ''),
                 ];
             }
             return [
@@ -1686,6 +1692,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'posts_url' => $api->publicPath(CmsPublish::INDEX_PATH),
                 'extended' => self::extended($api),
                 'languages' => (array) ($api->languages()['items'] ?? []),
+                'podcast' => !empty($this->design($api)['podcast_enabled']),
             ];
         });
 
@@ -3647,7 +3654,7 @@ HTML;
     {
         return <<<'HTML'
 <div id="cms-workspace">
-  <div class="cms-tabs" id="cms-tabs">
+  <div class="cms-tabs" id="cms-tabs" role="tablist" aria-label="Studio sections">
     <button type="button" class="is-active" data-cms-tab="posts">Posts</button>
     <button type="button" data-cms-tab="design" data-cms-admin hidden>Post design</button>
     <button type="button" data-cms-tab="sources" data-cms-admin hidden>Remote sources</button>
@@ -3660,9 +3667,11 @@ HTML;
         <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
         <select id="cms-template-pick" aria-label="Start from a template" hidden></select>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-calendar">Calendar</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-io" aria-expanded="false" aria-controls="cms-io">Import and export</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-comments" data-cms-admin hidden>Comments <span id="cms-comments-count"></span></button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
       </div>
+      <div class="cms-publish-result" id="cms-publish-result" role="status" hidden></div>
       <p class="muted">Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
       <div class="cms-list-filters">
         <div class="cms-seg cms-seg--small" id="cms-post-filter" role="tablist" aria-label="Show">
@@ -3671,9 +3680,14 @@ HTML;
           <button type="button" data-filter="scheduled">Scheduled <span data-count="scheduled"></span></button>
           <button type="button" data-filter="draft">Drafts <span data-count="draft"></span></button>
           <button type="button" data-filter="pinned">Pinned <span data-count="pinned"></span></button>
+          <button type="button" data-filter="attention" title="Unsaved edits, or scheduled posts that are overdue">Needs attention <span data-count="attention"></span></button>
           <button type="button" data-filter="trash">Trash <span data-count="trash"></span></button>
         </div>
         <input type="search" id="cms-post-search" class="cms-list-search" placeholder="Search titles, tags, series" aria-label="Search posts">
+        <select id="cms-filter-term" class="cms-list-filter" aria-label="Category, tag or series"><option value="">Any category, tag or series</option></select>
+        <label class="cms-list-date">From <input type="date" id="cms-filter-from"></label>
+        <label class="cms-list-date">To <input type="date" id="cms-filter-to"></label>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-filter-reset" hidden>Clear filters</button>
       </div>
       <div class="cms-bulk" id="cms-bulk" hidden>
         <strong id="cms-bulk-count"></strong>
@@ -3687,8 +3701,7 @@ HTML;
         <h4>Comments waiting for approval</h4>
         <ul class="cms-comments-list" id="cms-comments-list"></ul>
       </div>
-      <details class="cms-io">
-        <summary>Import and export</summary>
+      <div class="cms-io" id="cms-io" hidden>
         <div class="cms-io__row">
           <select id="cms-import-format" aria-label="Import from"><option value="wxr">WordPress export (.xml)</option><option value="markdown">Markdown files (.md)</option><option value="json">JSON from this plugin</option></select>
           <input type="file" id="cms-import-file" multiple aria-label="Files to import">
@@ -3699,19 +3712,21 @@ HTML;
           <button type="button" class="btn btn--ghost btn--sm" id="cms-export-json">Export JSON</button>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-export-markdown">Export Markdown (zip)</button>
         </div>
-      </details>
-      <details class="cms-io" id="cms-orphans">
+      <details class="cms-orphans" id="cms-orphans">
         <summary>Find orphan posts</summary>
         <p class="muted">Looks in <code>posts/</code> for files that are not posts here, and for posts whose file is missing.</p>
         <div class="cms-io__row"><button type="button" class="btn btn--primary btn--sm" data-orphans-scan>Scan posts/</button></div>
         <div data-orphans-list></div>
       </details>
+      </div>
       <div class="cms-calendar" id="cms-calendar" hidden>
         <div class="cms-calendar__bar">
           <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-prev" aria-label="Previous month">←</button>
           <strong id="cms-calendar-title"></strong>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-next" aria-label="Next month">→</button>
-          <span class="muted">Drag a draft or scheduled post to another day to reschedule it.</span>
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-today">Today</button>
+          <span class="cms-cal-legend" aria-hidden="true"><i class="cms-cal-dot"></i>Draft <i class="cms-cal-dot is-scheduled"></i>Scheduled <i class="cms-cal-dot is-published"></i>Published</span>
+          <span class="muted">Click an empty day to start a draft there. Drag a draft or scheduled post to another day, or focus it and press Shift with the arrow keys.</span>
         </div>
         <div class="cms-cal" id="cms-calendar-grid"></div>
       </div>
@@ -3719,7 +3734,7 @@ HTML;
         <table class="cms-table" id="cms-post-table">
           <thead><tr>
             <th class="cms-table__check"><input type="checkbox" id="cms-select-all" aria-label="Select all"></th>
-            <th>Title</th><th>Status</th><th class="cms-table__hide-sm">Categories and tags</th><th>Date</th>
+            <th aria-sort="none"><button type="button" class="cms-sort" data-sort="title">Title</button></th><th aria-sort="none"><button type="button" class="cms-sort" data-sort="status">Status</button></th><th class="cms-table__hide-sm">Categories and tags</th><th aria-sort="none"><button type="button" class="cms-sort" data-sort="date">Date</button></th>
           </tr></thead>
           <tbody id="cms-post-list"></tbody>
         </table>
@@ -3739,12 +3754,14 @@ HTML;
       <header class="cms-editor__bar">
         <button type="button" class="btn btn--ghost btn--sm" id="cms-editor-back">← All posts</button>
         <span class="cms-pill" id="cms-editor-state">Draft</span>
+        <button type="button" class="cms-pill cms-pill--check" id="cms-check-badge" title="Open the writing checks" hidden></button>
         <span class="muted cms-editor__saved" id="cms-editor-saved" aria-live="polite"></span>
         <span class="cms-editor__spacer"></span>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-focus-post" title="Hide the studio around the editor (Esc leaves)">Focus</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-split-post" aria-pressed="false" title="Show the post as it will look beside the text">Live preview</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-preview-post">Preview</button>
-        <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post">Save</button>
-        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish">Save and publish</button>
+        <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post" title="Save (Ctrl or Cmd + S)">Save</button>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Save and publish (Ctrl or Cmd + Enter)">Save and publish</button>
       </header>
       <div class="cms-editor__banner" id="cms-draft-banner" hidden>
         <span id="cms-draft-text"></span>
@@ -3754,16 +3771,24 @@ HTML;
       <div class="cms-editor__layout">
         <div class="cms-editor__main">
           <textarea id="cms-post-title" class="cms-editor__title" rows="1" placeholder="Title" aria-label="Title" spellcheck="true"></textarea>
-          <p class="cms-editor__address muted" id="cms-post-address"></p>
+          <p class="cms-editor__address muted" id="cms-post-address">
+            <span data-addr-fixed hidden><a data-addr-link href="#" target="_blank" rel="noopener"></a> <small>The address stays the same after the post is published, even if the slug changes.</small></span>
+            <span data-addr-new><span data-addr-prefix></span><input type="text" id="cms-address-slug" class="cms-editor__slug" aria-label="Slug (the post’s address)" placeholder="slug" size="22" autocomplete="off"><span data-addr-suffix></span> <small>The address is fixed when the post first goes live.</small></span>
+          </p>
           <div class="cms-md-tools">
             <button type="button" class="btn btn--ghost btn--sm" id="cms-insert-image">Insert image</button>
             <button type="button" class="btn btn--ghost btn--sm" id="cms-upload-image">Upload image</button>
             <input type="file" id="cms-upload-image-file" accept="image/*" multiple hidden>
             <span class="muted">or drop or paste images into the text</span>
-            <select id="cms-snippet-pick" aria-label="Insert a snippet" hidden></select>
-            <input type="text" id="cms-snippet-name" placeholder="Snippet name" aria-label="Name for a new snippet or template">
-            <button type="button" class="btn btn--ghost btn--sm" id="cms-snippet-save" title="Keep the selected text as a snippet">Save selection</button>
-            <button type="button" class="btn btn--ghost btn--sm" id="cms-template-save" title="Keep the whole text as a template for new posts">Save as template</button>
+            <details class="cms-menu" id="cms-snippet-menu">
+              <summary class="btn btn--ghost btn--sm">Snippets</summary>
+              <div class="cms-menu__body">
+                <select id="cms-snippet-pick" aria-label="Insert a snippet" hidden></select>
+                <input type="text" id="cms-snippet-name" placeholder="Name for a new snippet" aria-label="Name for a new snippet or template">
+                <button type="button" class="btn btn--ghost btn--sm" id="cms-snippet-save" title="Keep the selected text as a snippet">Save selection</button>
+                <button type="button" class="btn btn--ghost btn--sm" id="cms-template-save" title="Keep the whole text as a template for new posts">Save as template</button>
+              </div>
+            </details>
           </div>
           <div class="quill-field cms-body-editor" id="cms-body-editor" hidden></div>
           <textarea id="cms-post-body" class="code-textarea" rows="24" spellcheck="false" placeholder="&lt;p&gt;Write the post here.&lt;/p&gt;" aria-label="Body"></textarea>
@@ -3797,7 +3822,7 @@ HTML;
               <small class="muted" id="cms-series-note">Posts with the same series name get “Part 1 of 3” and links between the parts, oldest first.</small>
             </div>
           </details>
-          <details class="cms-side" open>
+          <details class="cms-side">
             <summary>Featured image</summary>
             <figure class="cms-featured" id="cms-featured-figure" hidden><img id="cms-featured-preview" alt=""></figure>
             <div class="cms-image-field"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button><button type="button" class="btn btn--ghost btn--sm" id="cms-upload-featured">Upload</button><button type="button" class="btn btn--ghost btn--sm" id="cms-clear-featured" hidden>Remove</button><input type="file" id="cms-upload-featured-file" accept="image/*" hidden></div>
@@ -3839,14 +3864,14 @@ HTML;
             <div class="contact-form__field" id="cms-lang-field" hidden><label for="cms-post-lang">Language</label><select id="cms-post-lang"></select></div>
             <div class="contact-form__field" id="cms-translation-field" hidden><label for="cms-post-translation">Translation of</label><select id="cms-post-translation"></select><small class="muted">Links this post to the same text in another language.</small></div>
             <div class="contact-form__field"><label for="cms-post-priority">Sitemap priority</label><input type="number" id="cms-post-priority" min="0" max="1" step="0.1" placeholder="Default"><small class="muted">0 to 1. Leave empty for the default.</small></div>
-            <div class="contact-form__field"><label for="cms-post-password">Password</label><input type="text" id="cms-post-password" autocomplete="off" placeholder="None"><small class="muted">The text is encrypted on the page and opens with the password in the visitor’s browser (https only). The post stays out of search, the feed and the sitemap. Anyone who can edit posts can read the password.</small></div>
+            <div class="contact-form__field"><label for="cms-post-password">Password</label><input type="text" id="cms-post-password" autocomplete="off" placeholder="None"><small class="muted" title="The text is encrypted on the page and opens with the password in the visitor’s browser (https only). The post stays out of search, the feed and the sitemap. Anyone who can edit posts can read the password.">Encrypts the post. It stays out of search, the feed and the sitemap. Hover for details.</small></div>
             <div class="contact-form__field" id="cms-share-field"><label>Draft link</label>
               <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-share-toggle">Share a link</button></p>
               <small class="muted" id="cms-share-note">Publishes the draft at an address nobody can guess, hidden from search and the lists, until you turn it off.</small>
               <input type="text" id="cms-share-url" readonly hidden aria-label="Draft link">
             </div>
           </details>
-          <details class="cms-side">
+          <details class="cms-side" id="cms-podcast-box" hidden>
             <summary>Podcast episode</summary>
             <div class="contact-form__field"><label for="cms-post-audio">Audio file</label><input type="text" id="cms-post-audio" placeholder="uploads/episode.mp3"><small class="muted">Upload the file in the media library and paste its path. Posts with audio join the podcast feed when it is on in Post design.</small></div>
             <div class="contact-form__field"><label for="cms-post-duration">Length</label><input type="text" id="cms-post-duration" placeholder="42 or 1:05:30"></div>
@@ -3858,17 +3883,23 @@ HTML;
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-announce-mastodon">Post to Mastodon</button><button type="button" class="btn btn--ghost btn--sm" id="cms-announce-bluesky">Post to Bluesky</button><button type="button" class="btn btn--ghost btn--sm" id="cms-newsletter-draft">Email draft at Buttondown</button></p>
             <small class="muted" id="cms-outside-note">Works on published posts, once the accounts are set under Plugins, CMS settings. Nothing is posted until you press a button.</small>
           </details>
-          <details class="cms-side">
+          <details class="cms-side" id="cms-helpers-box">
             <summary>Writing helpers</summary>
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-run-check">Check the post</button><button type="button" class="btn btn--ghost btn--sm" id="cms-check-links">Also check links</button></p>
             <div class="cms-check-out muted" id="cms-check-out" aria-live="polite">Word count, readability, an SEO checklist and missing alt text.</div>
           </details>
-          <details class="cms-side" id="cms-revisions-box" open>
+          <details class="cms-side" id="cms-revisions-box">
             <summary>History, comments and review</summary>
             <p class="muted cms-side__help">Every save is kept in the page history. Restoring a version there brings back its title, text and SEO fields.</p>
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-open-history">Version history</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-comments">Comments</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-review">Review</button></p>
           </details>
           <p class="cms-side__danger"><button type="button" class="btn btn--ghost btn--sm" id="cms-duplicate-post">Duplicate</button> <button type="button" class="btn btn--ghost btn--sm" id="cms-delete-post">Move to trash</button></p>
+        </aside>
+        <aside class="cms-editor__split" id="cms-split" aria-label="Live preview" hidden>
+          <div class="cms-split__bar"><strong>Preview</strong>
+            <span class="cms-seg cms-seg--small" data-cms-devices role="group" aria-label="Preview width"><button type="button" class="is-active" data-device="desktop">Desktop</button><button type="button" data-device="tablet">Tablet</button><button type="button" data-device="mobile">Mobile</button></span>
+          </div>
+          <iframe id="cms-split-frame" title="Live preview" sandbox="allow-same-origin allow-scripts"></iframe>
         </aside>
       </div>
     </form>
@@ -3942,7 +3973,7 @@ HTML;
   </section>
   <div id="cms-post-preview-modal" class="cms-media cms-preview" hidden>
     <div class="cms-media__panel cms-preview__panel">
-      <div class="cms-media__bar"><strong>Preview</strong><span class="muted" id="cms-preview-note">How the post will look on the site. Nothing is saved or published.</span><button type="button" class="btn btn--ghost btn--sm" id="cms-preview-close">Close</button></div>
+      <div class="cms-media__bar"><strong>Preview</strong><span class="cms-seg cms-seg--small" data-cms-devices role="group" aria-label="Preview width"><button type="button" class="is-active" data-device="desktop">Desktop</button><button type="button" data-device="tablet">Tablet</button><button type="button" data-device="mobile">Mobile</button></span><span class="muted" id="cms-preview-note">How the post will look on the site. Nothing is saved or published.</span><button type="button" class="btn btn--ghost btn--sm" id="cms-preview-close">Close</button></div>
       <iframe id="cms-preview-frame" title="Post preview" sandbox="allow-same-origin allow-scripts"></iframe>
     </div>
   </div>

@@ -86,6 +86,40 @@ function wireWorkspace(sneeze, root, editors) {
     sneeze.studio.notify(message, isError);
   };
 
+  let toastTimer = 0;
+  const toast = (message, undo = null, label = 'Undo') => {
+    let el = $('#cms-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'cms-toast';
+      el.className = 'cms-toast';
+      el.setAttribute('role', 'status');
+      root.appendChild(el);
+    }
+    el.textContent = '';
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
+    if (undo) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn--ghost btn--sm';
+      button.textContent = label;
+      button.addEventListener('click', async () => {
+        el.hidden = true;
+        try {
+          await undo();
+        } catch (error) {
+          note(error.message || 'Undo failed', true);
+        }
+      });
+      el.appendChild(button);
+    }
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 8000);
+  };
+
   const call = async (path, options) => {
     const data = await sneeze.api(`api/plugin/${sneeze.plugin.id}/${path}`, options);
     if (data && data.ok === false) {
@@ -93,6 +127,16 @@ function wireWorkspace(sneeze, root, editors) {
     }
     return data;
   };
+
+  // The segmented buttons are tabs: keep role and aria-selected in step with the highlighted one.
+  const syncTabs = () => {
+    root.querySelectorAll('[role="tablist"] > button').forEach((button) => {
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(button.classList.contains('is-active')));
+    });
+  };
+  syncTabs();
+  new MutationObserver(syncTabs).observe(root, { subtree: true, attributes: true, attributeFilter: ['class'] });
 
   let design = null;
   const showTab = (name) => {
@@ -126,8 +170,21 @@ function wireWorkspace(sneeze, root, editors) {
 
   // ---------------------------------------------------------------- post list
 
+  const FILTER_KEY = 'tissue.cms.filter';
   let filter = 'all';
+  try {
+    const stored = window.localStorage.getItem(FILTER_KEY);
+    if (stored && /^(all|published|scheduled|draft|pinned|attention)$/.test(stored)) filter = stored;
+  } catch {
+    filter = 'all';
+  }
   let search = '';
+  let termFilter = '';
+  let dateFrom = '';
+  let dateTo = '';
+  let sortKey = '';
+  let sortDir = 1;
+  let lastChecked = null;
   const selected = new Set();
   const isScheduled = (post) => post.status === 'published' && !!post.scheduled;
   const isLive = (post) => post.status === 'published' && !post.scheduled;
@@ -137,6 +194,19 @@ function wireWorkspace(sneeze, root, editors) {
     scheduled: isScheduled,
     draft: (post) => post.status !== 'published',
     pinned: (post) => !!post.pinned,
+    // Edits kept only in this browser, or a post dated to go live that never reached the site.
+    attention: (post) => !!localDraft(Number(post.id)) || (post.status === 'published' && !post.scheduled && !post.file),
+  };
+  const matchesTerm = (post) => {
+    if (!termFilter) return true;
+    const [kind, name] = [termFilter.slice(0, termFilter.indexOf(':')), termFilter.slice(termFilter.indexOf(':') + 1)];
+    if (kind === 'series') return post.series === name;
+    return (kind === 'tag' ? post.tags : post.categories || []).includes(name);
+  };
+  const matchesDate = (post) => {
+    if (!dateFrom && !dateTo) return true;
+    const day = String(post.published_at || post.updated_at || '').slice(0, 10);
+    return !!day && (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
   };
   const matchesSearch = (post) => {
     if (!search) return true;
@@ -144,7 +214,40 @@ function wireWorkspace(sneeze, root, editors) {
       .join(' ').toLowerCase();
     return search.split(/\s+/).every((word) => hay.includes(word));
   };
-  const visibleRows = () => (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch);
+  const SORTS = {
+    title: (a, b) => String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' }),
+    status: (a, b) => (isScheduled(a) ? 'b' : a.status === 'published' ? 'c' : 'a').localeCompare(isScheduled(b) ? 'b' : b.status === 'published' ? 'c' : 'a'),
+    date: (a, b) => String(a.published_at || a.updated_at || '').localeCompare(String(b.published_at || b.updated_at || '')),
+  };
+  const visibleRows = () => {
+    const rows = (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch).filter(matchesTerm).filter(matchesDate);
+    if (sortKey && SORTS[sortKey]) rows.sort((a, b) => sortDir * SORTS[sortKey](a, b));
+    return rows;
+  };
+  const renderSort = () => {
+    root.querySelectorAll('#cms-post-table [data-sort]').forEach((button) => {
+      const on = button.dataset.sort === sortKey;
+      button.closest('th')?.setAttribute('aria-sort', on ? (sortDir > 0 ? 'ascending' : 'descending') : 'none');
+      button.classList.toggle('is-sorted', on);
+      button.dataset.dir = on ? (sortDir > 0 ? '↑' : '↓') : '';
+    });
+  };
+  // Click a header: first sort, then reverse, then back to the default order.
+  $('#cms-post-table')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sort]');
+    if (!button) return;
+    const key = button.dataset.sort;
+    if (sortKey !== key) {
+      sortKey = key;
+      sortDir = key === 'date' ? -1 : 1;
+    } else if ((key === 'date') === (sortDir < 0)) {
+      sortDir = -sortDir;
+    } else {
+      sortKey = '';
+      sortDir = 1;
+    }
+    renderPosts();
+  });
 
   const statusLabel = (post) => {
     if (filter === 'trash') return `In trash, deleted ${formatDay(post.purge_at)}`;
@@ -159,6 +262,7 @@ function wireWorkspace(sneeze, root, editors) {
       scheduled: posts.filter(isScheduled).length,
       draft: posts.filter(FILTERS.draft).length,
       pinned: posts.filter(FILTERS.pinned).length,
+      attention: posts.filter(FILTERS.attention).length,
       trash: trashCount,
     };
     root.querySelectorAll('[data-count]').forEach((el) => {
@@ -172,9 +276,48 @@ function wireWorkspace(sneeze, root, editors) {
       (post.tags || []).forEach((name) => terms.add(name));
       if (post.series) series.add(post.series);
     });
+    fillTermFilter(posts);
     fillDatalist($('#cms-term-list'), [...terms, ...series]);
     fillDatalist($('#cms-series-list'), [...series]);
   };
+
+  function fillTermFilter(rows) {
+    const select = $('#cms-filter-term');
+    if (!select) return;
+    const groups = { category: new Set(), tag: new Set(), series: new Set() };
+    rows.forEach((post) => {
+      (post.categories || []).forEach((name) => groups.category.add(name));
+      (post.tags || []).forEach((name) => groups.tag.add(name));
+      if (post.series) groups.series.add(post.series);
+    });
+    const label = { category: 'Categories', tag: 'Tags', series: 'Series' };
+    select.innerHTML = '<option value="">Any category, tag or series</option>' + Object.keys(groups).filter((kind) => groups[kind].size).map((kind) => `<optgroup label="${label[kind]}">`
+      + [...groups[kind]].sort((a, b) => a.localeCompare(b)).map((name) => `<option value="${kind}:${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('') + '</optgroup>').join('');
+    select.value = termFilter;
+    if (select.value !== termFilter) termFilter = select.value;
+  }
+  const syncFilterUi = () => {
+    root.querySelectorAll('#cms-post-filter [data-filter]').forEach((el) => el.classList.toggle('is-active', el.dataset.filter === filter));
+    const any = !!(termFilter || dateFrom || dateTo);
+    $('#cms-filter-reset').hidden = !any;
+  };
+  $('#cms-filter-term')?.addEventListener('change', (event) => {
+    termFilter = event.target.value;
+    syncFilterUi();
+    renderPosts();
+  });
+  $('#cms-filter-from')?.addEventListener('change', (event) => { dateFrom = event.target.value; syncFilterUi(); renderPosts(); });
+  $('#cms-filter-to')?.addEventListener('change', (event) => { dateTo = event.target.value; syncFilterUi(); renderPosts(); });
+  $('#cms-filter-reset')?.addEventListener('click', () => {
+    termFilter = '';
+    dateFrom = '';
+    dateTo = '';
+    $('#cms-filter-term').value = '';
+    $('#cms-filter-from').value = '';
+    $('#cms-filter-to').value = '';
+    syncFilterUi();
+    renderPosts();
+  });
 
   const BULK_ACTIONS = [
     ['', 'Bulk action…'],
@@ -243,7 +386,9 @@ function wireWorkspace(sneeze, root, editors) {
         : `<button type="button" class="cms-table__title" data-open="${id}">${escapeHtml(post.title || '(no title)')}</button>`;
       const actions = filter === 'trash'
         ? `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-restore="${id}">Restore</button><button type="button" class="btn btn--ghost btn--sm" data-purge="${id}">Delete for good</button></span>`
-        : `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-duplicate="${id}">Duplicate</button></span>`;
+        : `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-duplicate="${id}">Duplicate</button>`
+          + (isLive(post) && post.address ? `<a class="btn btn--ghost btn--sm" href="${escapeHtml(post.address)}" target="_blank" rel="noopener">View live</a>` : '')
+          + `<button type="button" class="btn btn--ghost btn--sm" data-trash="${id}">Move to trash</button></span>`;
       tr.innerHTML = `<td class="cms-table__check"><input type="checkbox" data-select="${id}" aria-label="Select ${escapeHtml(post.title)}"${selected.has(id) ? ' checked' : ''}></td>`
         + `<td>${title}${badges.length ? `<span class="cms-badges">${badges.join('')}</span>` : ''}${actions}</td>`
         + `<td class="cms-table__status cms-status--${filter === 'trash' ? 'trash' : (isScheduled(post) ? 'scheduled' : post.status)}">${escapeHtml(statusLabel(post))}</td>`
@@ -253,11 +398,19 @@ function wireWorkspace(sneeze, root, editors) {
     });
     const empty = $('#cms-post-empty');
     empty.hidden = rows.length > 0;
-    empty.textContent = search ? 'No posts match the search.' : (filter === 'trash' ? 'The trash is empty.' : 'No posts here yet.');
+    const narrowed = !!(search || termFilter || dateFrom || dateTo);
+    if (!rows.length && !narrowed && filter === 'all' && !posts.length) {
+      empty.innerHTML = '<strong>No posts yet.</strong> Write the first one, or bring posts over from another site.'
+        + ' <button type="button" class="btn btn--primary btn--sm" data-cms-empty="new">New post</button>'
+        + ' <button type="button" class="btn btn--ghost btn--sm" data-cms-empty="import">Import posts</button>';
+    } else {
+      empty.textContent = narrowed ? 'No posts match the search or filters.' : (filter === 'trash' ? 'The trash is empty.' : (filter === 'attention' ? 'Nothing needs attention.' : 'No posts here.'));
+    }
     $('#cms-trash-note').hidden = filter !== 'trash';
     $('#cms-empty-trash').hidden = trash.length === 0;
     renderCounts();
     renderBulk();
+    renderSort();
   };
 
   const loadTrash = async () => {
@@ -286,6 +439,7 @@ function wireWorkspace(sneeze, root, editors) {
     posts.splice(0, posts.length, ...(data.posts || []));
     trashCount = Number(data.trash_count || 0);
     if (filter === 'trash') await loadTrash();
+    syncFilterUi();
     renderPosts();
     loadFound().catch(() => {});
   };
@@ -294,7 +448,13 @@ function wireWorkspace(sneeze, root, editors) {
     const button = event.target.closest('[data-filter]');
     if (!button) return;
     filter = button.dataset.filter;
-    root.querySelectorAll('#cms-post-filter [data-filter]').forEach((el) => el.classList.toggle('is-active', el === button));
+    syncFilterUi();
+    try {
+      if (filter === 'trash') window.localStorage.removeItem(FILTER_KEY);
+      else window.localStorage.setItem(FILTER_KEY, filter);
+    } catch {
+      // The choice just is not remembered.
+    }
     selected.clear();
     if (filter === 'trash') {
       try {
@@ -306,15 +466,40 @@ function wireWorkspace(sneeze, root, editors) {
     renderPosts();
   });
 
+  $('#cms-post-empty')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-cms-empty]');
+    if (!button) return;
+    if (button.dataset.cmsEmpty === 'new') openEditor(0);
+    else setIo(true);
+  });
+  const setIo = (on) => {
+    $('#cms-io').hidden = !on;
+    $('#cms-toggle-io')?.setAttribute('aria-expanded', String(on));
+    if (on) $('#cms-import-file')?.focus();
+  };
+  $('#cms-toggle-io')?.addEventListener('click', () => setIo($('#cms-io').hidden));
+
   $('#cms-post-search')?.addEventListener('input', (event) => {
     search = event.target.value.trim().toLowerCase();
     renderPosts();
   });
 
+  // A change event carries no modifier keys, so the click before it tells whether Shift was held.
+  let shiftHeld = false;
+  $('#cms-post-list')?.addEventListener('click', (event) => { shiftHeld = event.shiftKey; }, true);
   $('#cms-post-list')?.addEventListener('change', (event) => {
     const box = event.target.closest('[data-select]');
     if (!box) return;
     const id = Number(box.dataset.select);
+    const ids = visibleRows().map((post) => Number(post.id));
+    if (shiftHeld && lastChecked !== null && ids.includes(lastChecked)) {
+      const [from, to] = [ids.indexOf(lastChecked), ids.indexOf(id)].sort((a, b) => a - b);
+      ids.slice(from, to + 1).forEach((item) => (box.checked ? selected.add(item) : selected.delete(item)));
+      lastChecked = id;
+      renderPosts();
+      return;
+    }
+    lastChecked = id;
     if (box.checked) selected.add(id);
     else selected.delete(id);
     box.closest('tr')?.classList.toggle('is-selected', box.checked);
@@ -365,6 +550,13 @@ function wireWorkspace(sneeze, root, editors) {
         purge: `Deleted ${what} for good`,
       }[action] || `Updated ${what}. Publish posts to update the site.`;
       note(n ? done : 'Nothing to change');
+      if (n && action === 'trash') {
+        toast(done, async () => {
+          await call('posts/bulk', { method: 'POST', body: JSON.stringify({ ids, action: 'restore', value: '' }) });
+          await loadPosts();
+          note(`Restored ${what} as drafts`);
+        });
+      }
     } catch (error) {
       note(error.message || 'Bulk action failed', true);
     }
@@ -379,8 +571,11 @@ function wireWorkspace(sneeze, root, editors) {
     const restore = event.target.closest('[data-restore]');
     const purge = event.target.closest('[data-purge]');
     const duplicate = event.target.closest('[data-duplicate]');
+    const trashRow = event.target.closest('[data-trash]');
     try {
-      if (duplicate) {
+      if (trashRow) {
+        await trashWithUndo(Number(trashRow.dataset.trash));
+      } else if (duplicate) {
         await duplicatePost(Number(duplicate.dataset.duplicate));
       } else if (restore) {
         const data = await call('posts/restore', { method: 'POST', body: JSON.stringify({ id: Number(restore.dataset.restore) }) });
@@ -399,6 +594,22 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
+  // Moving to the trash needs no confirmation: the toast offers Undo, and the trash keeps posts 30 days.
+  const trashWithUndo = async (id, afterTrash = null) => {
+    const post = posts.find((item) => Number(item.id) === id) || current;
+    await call(`posts?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    storeDraft(id, null);
+    if (afterTrash) await afterTrash();
+    else await loadPosts();
+    const live = post?.status === 'published';
+    const message = `Moved “${post?.title || 'the post'}” to the trash.${live ? ' Publish posts to take it off the site.' : ''}`;
+    toast(message, async () => {
+      await call('posts/restore', { method: 'POST', body: JSON.stringify({ id }) });
+      await loadPosts();
+      note('Restored as a draft');
+    });
+  };
+
   $('#cms-empty-trash')?.addEventListener('click', async () => {
     if (!window.confirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`)) return;
     try {
@@ -411,14 +622,33 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
-  $('#cms-publish-posts')?.addEventListener('click', async () => {
+  $('#cms-publish-posts')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const box = $('#cms-publish-result');
+    button.disabled = true;
+    button.textContent = 'Publishing…';
     try {
       const data = await call('posts/publish', { method: 'POST', body: '{}' });
-      note(`Published ${data.posts?.length || 0} posts`);
+      const count = data.posts?.length || 0;
+      note(`Published ${count} ${count === 1 ? 'post' : 'posts'}`);
+      const links = (data.posts || []).slice(0, 5).map((row) => `<a href="${escapeHtml(row.address || '#')}" target="_blank" rel="noopener">${escapeHtml(row.title || row.slug)}</a>`).join(', ');
+      const warnings = (data.warnings || []).map((text) => `<li>${escapeHtml(text)}</li>`).join('');
+      box.innerHTML = `<p><strong>Published ${count} ${count === 1 ? 'post' : 'posts'}</strong> with posts.html, the feeds, tag and category pages and the sitemap`
+        + `${data.pages_republished ? `, and republished ${data.pages_republished} ${data.pages_republished === 1 ? 'page' : 'pages'} that list posts` : ''}.</p>`
+        + (links ? `<p>${links}${count > 5 ? `, and ${count - 5} more` : ''}</p>` : '')
+        + (warnings ? `<ul class="cms-publish-result__warnings">${warnings}</ul>` : '')
+        + '<button type="button" class="btn btn--ghost btn--sm" data-cms-dismiss>Dismiss</button>';
+      box.hidden = false;
       loadFound().catch(() => {});
     } catch (error) {
       note(error.message || 'Publish failed', true);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Publish posts';
     }
+  });
+  $('#cms-publish-result')?.addEventListener('click', (event) => {
+    if (event.target.closest('[data-cms-dismiss]')) $('#cms-publish-result').hidden = true;
   });
 
   // ------------------------------------------------- announce, newsletter, social image, comments
@@ -617,6 +847,10 @@ function wireWorkspace(sneeze, root, editors) {
     }
     renderSnippets();
   };
+  root.querySelector('#cms-snippet-menu')?.addEventListener('click', (event) => {
+    if (event.target.closest('#cms-snippet-save, #cms-template-save') === null) return;
+    setTimeout(() => { $('#cms-snippet-menu').open = false; }, 0);
+  });
   $('#cms-snippet-pick')?.addEventListener('change', (event) => {
     const item = snippets.find((row) => String(row.id) === event.target.value);
     event.target.value = '';
@@ -694,7 +928,7 @@ function wireWorkspace(sneeze, root, editors) {
         const movable = !isLive(post);
         return `<button type="button" class="cms-cal__post cms-status--${isScheduled(post) ? 'scheduled' : post.status}" data-cal-open="${post.id}"${movable ? ` draggable="true" data-cal-drag="${post.id}"` : ''} title="${escapeHtml(statusLabel(post))}">${escapeHtml(post.title || '(no title)')}</button>`;
       }).join('');
-      html += `<div class="cms-cal__cell${key === dayKey(new Date()) ? ' is-today' : ''}" data-cal-day="${key}"><span class="cms-cal__num">${day}</span>${items}</div>`;
+      html += `<div class="cms-cal__cell${key === dayKey(new Date()) ? ' is-today' : ''}" data-cal-day="${key}" tabindex="0" aria-label="${key}. Press Enter to start a draft on this day."><span class="cms-cal__num">${day}</span>${items}</div>`;
     }
     host.innerHTML = html;
   };
@@ -707,9 +941,48 @@ function wireWorkspace(sneeze, root, editors) {
   $('#cms-toggle-calendar')?.addEventListener('click', () => showCalendar($('#cms-calendar').hidden));
   $('#cms-calendar-prev')?.addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() - 1); renderCalendar(); });
   $('#cms-calendar-next')?.addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });
-  $('#cms-calendar-grid')?.addEventListener('click', (event) => {
+  $('#cms-calendar-today')?.addEventListener('click', () => {
+    calendarMonth = new Date();
+    calendarMonth.setDate(1);
+    renderCalendar();
+  });
+  $('#cms-calendar-grid')?.addEventListener('click', async (event) => {
     const open = event.target.closest('[data-cal-open]');
-    if (open) openEditor(Number(open.dataset.calOpen));
+    if (open) {
+      openEditor(Number(open.dataset.calOpen));
+      return;
+    }
+    // A click on an empty part of a day starts a draft dated to that day.
+    const cell = event.target.closest('[data-cal-day]');
+    if (!cell) return;
+    await openEditor(0);
+    const [y, m, d] = cell.dataset.calDay.split('-');
+    $('#cms-post-published-at').value = `${y}-${m}-${d}T09:00`;
+    $('#cms-post-published-at').dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  // Keyboard alternative to dragging: Shift with the arrow keys moves a focused draft or scheduled post.
+  $('#cms-calendar-grid')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target.matches('[data-cal-day]')) event.target.click();
+  });
+  $('#cms-calendar-grid')?.addEventListener('keydown', async (event) => {
+    const button = event.target.closest('[data-cal-drag]');
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+    if (!button || !event.shiftKey || !step) return;
+    event.preventDefault();
+    const id = Number(button.dataset.calDrag);
+    const post = posts.find((item) => Number(item.id) === id);
+    const from = new Date(`${String(post?.published_at || '').slice(0, 10)}T12:00:00`);
+    if (!post || Number.isNaN(from.getTime())) return;
+    from.setDate(from.getDate() + step);
+    try {
+      await call('posts/reschedule', { method: 'POST', body: JSON.stringify({ id, date: dayKey(from) }) });
+      await loadPosts();
+      renderCalendar();
+      $(`#cms-calendar-grid [data-cal-drag="${id}"]`)?.focus();
+      note(`Moved to ${dayKey(from)}`);
+    } catch (error) {
+      note(error.message || 'Could not move the post', true);
+    }
   });
   $('#cms-calendar-grid')?.addEventListener('dragstart', (event) => {
     const drag = event.target.closest('[data-cal-drag]');
@@ -735,9 +1008,25 @@ function wireWorkspace(sneeze, root, editors) {
 
   // Writing helpers: counts, readability, SEO checklist, alt text, link check.
   let checkTimer = 0;
-  const runCheck = async (links = false) => {
+  let trashing = false;
+  const badge = $('#cms-check-badge');
+  const showBadge = (report) => {
+    if (!badge) return;
+    const issues = report.seo.checks.filter((item) => !item.ok).length + report.missing_alt.length
+      + (report.link_results || []).filter((item) => !item.ok).length;
+    badge.hidden = false;
+    badge.textContent = issues ? `⚠ ${issues} to fix` : '✓ Checks pass';
+    badge.classList.toggle('is-bad', issues > 0);
+  };
+  badge?.addEventListener('click', () => {
+    const box = $('#cms-helpers-box');
+    if (!box) return;
+    box.open = true;
+    box.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  });
+  const runCheck = async (links = false, quiet = false) => {
     const out = $('#cms-check-out');
-    out.textContent = 'Checking…';
+    if (!quiet) out.textContent = 'Checking…';
     try {
       const payload = formPayload();
       const report = await call('posts/check', { method: 'POST', body: JSON.stringify({ ...payload, check_links: links }) });
@@ -747,8 +1036,9 @@ function wireWorkspace(sneeze, root, editors) {
       out.innerHTML = `<p><strong>${report.words}</strong> words · ${report.reading_minutes} min read · readability ${report.readability.score} (${escapeHtml(report.readability.label)})</p>`
         + `<p>SEO: ${report.seo.passed} of ${report.seo.total}</p><ul class="cms-checklist">${rows}</ul>${alt}`
         + (linkRows ? `<p>Links</p><ul class="cms-checklist">${linkRows}</ul>` : '');
+      showBadge(report);
     } catch (error) {
-      out.textContent = error.message || 'The check did not run';
+      if (!quiet) out.textContent = error.message || 'The check did not run';
     }
   };
   $('#cms-run-check')?.addEventListener('click', () => runCheck(false));
@@ -837,6 +1127,7 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-post-series').value = post.series || '';
     $('#cms-post-pinned').checked = !!post.pinned;
     $('#cms-post-audio').value = post.audio_url || '';
+    $('#cms-podcast-box').hidden = !(me.podcast || post.audio_url);
     $('#cms-post-duration').value = post.audio_duration || '';
     $('#cms-post-episode').value = post.episode || '';
     $('#cms-post-coauthors').value = (post.coauthors || []).join(', ');
@@ -887,11 +1178,19 @@ function wireWorkspace(sneeze, root, editors) {
     refreshSide();
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(autosave, 800);
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => runCheck(false, true), 3000);
+    scheduleSplit();
   };
   form.addEventListener('input', changed);
   form.addEventListener('change', changed);
-  window.addEventListener('beforeunload', () => {
-    if (!form.hidden) autosave();
+  window.addEventListener('beforeunload', (event) => {
+    if (form.hidden) return;
+    autosave();
+    if (dirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
   });
 
   const showDraftBanner = (draft) => {
@@ -967,6 +1266,9 @@ function wireWorkspace(sneeze, root, editors) {
     setBaseline();
     showDraftBanner(localDraft(id || 0));
     loadRevisions();
+    if (badge) badge.hidden = true;
+    if (id) runCheck(false, true);
+    if (splitOn) renderSplit();
     window.scrollTo?.({ top: 0 });
     if (!id) {
       const template = snippets.find((row) => String($('#cms-template-pick')?.value || '') === String(row.id));
@@ -980,9 +1282,16 @@ function wireWorkspace(sneeze, root, editors) {
   };
 
   const closeEditor = async () => {
+    const leftId = Number($('#cms-post-id').value || 0);
+    const leftDirty = dirty;
     if (dirty) autosave();
     clearTimeout(autosaveTimer);
+    clearTimeout(checkTimer);
+    if (leftDirty && !trashing) {
+      toast('Your edits are kept in this browser, but they are not saved to the site yet.', () => openEditor(leftId), 'Reopen');
+    }
     current = null;
+    if (splitOn) setSplit(false);
     showEditor(false);
     await loadPosts().catch((error) => note(error.message || 'Could not load posts', true));
     loadSnippets();
@@ -1084,6 +1393,9 @@ function wireWorkspace(sneeze, root, editors) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       save(false);
+    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      save(true);
     }
   });
 
@@ -1094,13 +1406,16 @@ function wireWorkspace(sneeze, root, editors) {
       await closeEditor();
       return;
     }
-    if (!window.confirm('Move this post to the trash? You can restore it for 30 days.')) return;
     try {
-      await call(`posts?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-      storeDraft(Number(id), null);
-      dirty = false;
-      await closeEditor();
-      note(current?.status === 'published' ? 'Moved to the trash. Publish posts to take it off the site.' : 'Moved to the trash');
+      await trashWithUndo(Number(id), async () => {
+        dirty = false;
+        trashing = true;
+        try {
+          await closeEditor();
+        } finally {
+          trashing = false;
+        }
+      });
     } catch (error) {
       note(error.message || 'Could not move it to the trash', true);
     }
@@ -1117,6 +1432,11 @@ function wireWorkspace(sneeze, root, editors) {
       event.preventDefault();
       body.focus?.();
     }
+  });
+
+  // The slug can be typed right under the title; it is the same value as the Slug field in the sidebar.
+  $('#cms-address-slug')?.addEventListener('input', (event) => {
+    $('#cms-post-slug').value = event.target.value;
   });
 
   // The sidebar notes that follow the form: status, address, schedule, series, SEO snippet.
@@ -1143,11 +1463,23 @@ function wireWorkspace(sneeze, root, editors) {
 
     const address = $('#cms-post-address');
     const file = current?.file;
+    const fixed = address.querySelector('[data-addr-fixed]');
+    const fresh = address.querySelector('[data-addr-new]');
+    const slugBox = $('#cms-address-slug');
     if (file && current?.address) {
-      address.innerHTML = `<a href="${escapeHtml(current.address)}" target="_blank" rel="noopener">${escapeHtml(current.address)}</a>`;
+      fixed.hidden = false;
+      fresh.hidden = true;
+      const link = address.querySelector('[data-addr-link]');
+      link.href = current.address;
+      link.textContent = current.address;
     } else {
-      const sample = `${slugify(payload.title) || 'title'}-${(payload.published_at || new Date().toISOString()).slice(0, 16).replace('T', '-').replace(/:/g, '').replace(/-(\d{4})$/, '-$1')}`;
-      address.textContent = `Gets its address when it first goes live: ${postsBase()}posts/${sample}.html`;
+      fixed.hidden = true;
+      fresh.hidden = false;
+      const stamp = (payload.published_at || new Date().toISOString()).slice(0, 16).replace('T', '-').replace(/:/g, '');
+      address.querySelector('[data-addr-prefix]').textContent = `${postsBase()}posts/`;
+      address.querySelector('[data-addr-suffix]').textContent = `-${stamp}.html`;
+      slugBox.placeholder = slugify(payload.title) || 'title';
+      if (document.activeElement !== slugBox) slugBox.value = $('#cms-post-slug').value;
     }
 
     const seriesNote = $('#cms-series-note');
@@ -1179,6 +1511,56 @@ function wireWorkspace(sneeze, root, editors) {
     const text = htmlText(payload.body_html);
     const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
     $('#cms-word-count').textContent = words ? `${words} ${words === 1 ? 'word' : 'words'} · ${Math.max(1, Math.round(words / 220))} min read` : '';
+    refreshSummaries(payload, future);
+  }
+
+  // Each sidebar section keeps its open state in this browser and says what is inside while it is closed.
+  const SIDE_KEY = 'tissue.cms.side';
+  const sideKey = (box) => (box.querySelector('summary')?.firstChild?.textContent || '').trim();
+  const sideState = () => {
+    try {
+      return JSON.parse(window.localStorage.getItem(SIDE_KEY) || '{}') || {};
+    } catch (error) {
+      return {};
+    }
+  };
+  const sideBoxes = [...root.querySelectorAll('.cms-side')];
+  const savedSides = sideState();
+  sideBoxes.forEach((box) => {
+    const name = sideKey(box);
+    if (name && typeof savedSides[name] === 'boolean') box.open = savedSides[name];
+    const summary = box.querySelector('summary');
+    const hint = document.createElement('span');
+    hint.className = 'cms-side__sum muted';
+    summary.appendChild(hint);
+    box.addEventListener('toggle', () => {
+      const state = sideState();
+      state[name] = box.open;
+      try {
+        window.localStorage.setItem(SIDE_KEY, JSON.stringify(state));
+      } catch (error) {
+        // Private mode: the sections just reset next time.
+      }
+    });
+  });
+  function refreshSummaries(payload, future) {
+    const val = (id) => String($(`#${id}`)?.value || '').trim();
+    const count = (id) => val(id).split(',').map((item) => item.trim()).filter(Boolean).length;
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const seoIssues = [!val('cms-post-seo-description') && !val('cms-post-excerpt'), val('cms-post-seo-title').length > 60, val('cms-post-seo-description').length > 160].filter(Boolean).length;
+    const sums = {
+      Publishing: `${payload.status === 'published' ? (future ? 'Scheduled' : 'Published') : 'Draft'}${payload.published_at ? ` · ${formatDay(payload.published_at)}` : ''}${payload.pinned ? ' · pinned' : ''}`,
+      'Post type': $('#cms-post-type')?.selectedOptions[0]?.textContent.split(' (')[0] || '',
+      'Categories, tags and series': [count('cms-post-categories') && plural(count('cms-post-categories'), 'category', 'categories'), count('cms-post-tags') && plural(count('cms-post-tags'), 'tag', 'tags'), val('cms-post-series')].filter(Boolean).join(' · '),
+      'Featured image': val('cms-post-featured') ? 'Set' : '',
+      Excerpt: val('cms-post-excerpt') ? 'Set' : '',
+      Author: val('cms-post-author-name'),
+      'SEO and social': seoIssues ? plural(seoIssues, 'warning', 'warnings') : (val('cms-post-seo-title') || val('cms-post-seo-description') ? 'OK' : ''),
+    };
+    sideBoxes.forEach((box) => {
+      const hint = box.querySelector('.cms-side__sum');
+      if (hint) hint.textContent = sums[sideKey(box)] ? sums[sideKey(box)] : '';
+    });
   }
 
   // ------------------------------------------------- history, comments, review
@@ -1437,6 +1819,28 @@ function wireWorkspace(sneeze, root, editors) {
     changed();
   };
 
+  // Drop an image file on the featured image box to upload and use it.
+  const featuredBox = $('#cms-featured-figure')?.closest('details');
+  featuredBox?.addEventListener('dragover', (event) => {
+    if ([...(event.dataTransfer?.types || [])].includes('Files')) {
+      event.preventDefault();
+      featuredBox.classList.add('is-drop');
+    }
+  });
+  featuredBox?.addEventListener('dragleave', () => featuredBox.classList.remove('is-drop'));
+  featuredBox?.addEventListener('drop', async (event) => {
+    featuredBox.classList.remove('is-drop');
+    const files = [...(event.dataTransfer?.files || [])].filter((file) => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    try {
+      const [item] = await uploadImages(files.slice(0, 1));
+      if (item) setFeatured(item);
+    } catch (error) {
+      note(error.message || 'Upload failed', true);
+    }
+  });
+
   $('#cms-pick-featured')?.addEventListener('click', async () => {
     try {
       const item = await pickImage();
@@ -1488,6 +1892,52 @@ function wireWorkspace(sneeze, root, editors) {
     const files = Array.from(bodyFile.files || []);
     bodyFile.value = '';
     await insertUploaded(files, range);
+  });
+
+  // Live preview beside the text: the same render as Preview, refreshed after typing stops.
+  let splitOn = false;
+  let splitTimer = 0;
+  const splitPane = $('#cms-split');
+  const splitFrame = $('#cms-split-frame');
+  const sidePane = $('.cms-editor__side', root);
+  async function renderSplit() {
+    if (!splitOn || !splitFrame) return;
+    const payload = formPayload();
+    if (!payload.title) {
+      splitFrame.srcdoc = '<p style="font:16px system-ui;color:#777;padding:1rem">Give the post a title to see it here.</p>';
+      return;
+    }
+    try {
+      const data = await call('posts/preview', { method: 'POST', body: JSON.stringify(payload) });
+      splitFrame.srcdoc = data.html || '';
+    } catch (error) {
+      note(error.message || 'Preview failed', true);
+    }
+  }
+  function scheduleSplit() {
+    if (!splitOn) return;
+    clearTimeout(splitTimer);
+    splitTimer = setTimeout(renderSplit, 1500);
+  }
+  function setSplit(on) {
+    splitOn = on;
+    clearTimeout(splitTimer);
+    if (splitPane) splitPane.hidden = !on;
+    if (sidePane) sidePane.hidden = on;
+    $('.cms-editor__layout', root)?.classList.toggle('is-split', on);
+    const toggle = $('#cms-split-post');
+    toggle?.setAttribute('aria-pressed', String(on));
+    toggle?.classList.toggle('is-active', on);
+    if (on) renderSplit();
+  }
+  $('#cms-split-post')?.addEventListener('click', () => setSplit(!splitOn));
+  const DEVICE_WIDTH = { desktop: '100%', tablet: '768px', mobile: '390px' };
+  root.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-cms-devices] [data-device]');
+    if (!button) return;
+    button.parentElement.querySelectorAll('[data-device]').forEach((el) => el.classList.toggle('is-active', el === button));
+    const frame = button.closest('.cms-preview__panel, .cms-editor__split')?.querySelector('iframe');
+    if (frame) frame.style.maxWidth = DEVICE_WIDTH[button.dataset.device] || '100%';
   });
 
   // Preview the post as it is in the form, in the real Post template.
