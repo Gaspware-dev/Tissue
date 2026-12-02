@@ -53,6 +53,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return self::extended($api) ? $value : $this->fillDynamicBlocks($api, $value);
         });
 
+        // Sneeze's site importer offers each blog post here (hosts without the hook never call it).
+        $api->filter('import.post', function (mixed $value, array $context) use ($api): mixed {
+            return $this->importPostFromSite($api, $value, $context);
+        });
+
         $api->filter('compile.context', function (mixed $value, array $context) use ($api): mixed {
             if (!is_array($value)) {
                 return $value;
@@ -1784,6 +1789,73 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'address' => !empty($post['file']) ? $api->publicPath(CmsPublish::postPath($post)) : '',
             'body_html' => (string) $post['body_html'],
         ];
+    }
+
+    /**
+     * The import.post filter: store a post found by Sneeze's site importer as a draft Tissue post.
+     * Returns the result array that tells Sneeze the post is handled, or the value unchanged when
+     * the post is not ours to take (another plugin already took it, or it has no title).
+     *
+     * @param array<string, mixed> $post the filter payload
+     * @return mixed
+     */
+    public function importPostFromSite(PluginApi $api, mixed $value, array $post): mixed
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+        $title = trim((string) ($post['title'] ?? ''));
+        if ($title === '') {
+            return $value;
+        }
+        $store = new CmsStore($api);
+        $slug = CmsStore::slugify((string) ($post['slug'] ?? ''), $title);
+        foreach ([...$store->posts(), ...$store->trash()] as $existing) {
+            if ((string) $existing['slug'] === $slug) {
+                // Same slug: leave the existing post alone and report it.
+                return ['id' => (int) $existing['id'], 'slug' => $slug, 'skipped' => true, 'reason' => 'A post with this slug already exists'];
+            }
+        }
+        $html = (string) ($post['html'] ?? '');
+        $date = trim((string) ($post['date'] ?? ''));
+        $categories = array_values(array_filter(array_map('strval', (array) ($post['categories'] ?? []))));
+        $form = [
+            'title' => $title,
+            'slug' => $slug,
+            'status' => 'draft',
+            'published_at' => $date !== '' && CmsPublish::timestamp($date) !== null ? $date : null,
+            'excerpt' => trim((string) ($post['excerpt'] ?? '')),
+            'featured_image' => $this->firstLocalImage($html),
+            'author_name' => trim((string) ($post['author'] ?? '')),
+            'categories' => $categories,
+            'tags' => array_values(array_filter(array_map('strval', (array) ($post['tags'] ?? [])))),
+            'body_html' => $html,
+        ];
+        try {
+            $record = $this->buildRecord($api, $store, $store->posts(), $form, false);
+            if (isset($record['error'])) {
+                return ['id' => null, 'slug' => $slug, 'skipped' => true, 'reason' => (string) $record['error']];
+            }
+            $saved = $store->pages()->save($record, null);
+        } catch (Throwable $e) {
+            return $value;
+        }
+        $this->resetCaches();
+        $store->pages()->reset();
+        return ['id' => (int) $saved['id'], 'slug' => (string) ($saved['slug'] ?? $slug)];
+    }
+
+    /** The first image in the HTML that is a site or library path, not a remote URL. */
+    private function firstLocalImage(string $html): string
+    {
+        if (preg_match_all('#<img\b[^>]*\ssrc\s*=\s*"([^"]+)"#i', $html, $found)) {
+            foreach ($found[1] as $src) {
+                if (!preg_match('#^(?:[a-z][a-z0-9+.-]*:|//)#i', $src)) {
+                    return ltrim($src, '/');
+                }
+            }
+        }
+        return '';
     }
 
     /**
