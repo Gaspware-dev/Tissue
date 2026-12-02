@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/src/CmsMarkdown.php';
+require_once __DIR__ . '/src/CmsSettings.php';
 require_once __DIR__ . '/src/CmsStore.php';
 require_once __DIR__ . '/src/CmsSync.php';
 require_once __DIR__ . '/src/CmsPublish.php';
@@ -133,6 +134,16 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'style' => 'assets/cms.css',
             'section' => 'content',
             'order' => 10,
+        ]);
+        $api->workspace([
+            'id' => 'cms-settings',
+            'label' => 'CMS Settings',
+            'admin' => true,
+            'html' => '<div id="cms-settings" class="cms-settings"><p class="muted">Loading…</p></div>',
+            'script' => 'assets/cms-settings.js',
+            'style' => 'assets/cms.css',
+            'section' => 'site',
+            'order' => 20,
         ]);
         $api->writePanel([
             'id' => 'bind',
@@ -1683,6 +1694,14 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
             return ['files' => $files];
         });
+
+        $api->route('GET', 'settings', function () use ($api): array {
+            return CmsSettings::read($api);
+        }, ['admin' => true]);
+
+        $api->route('POST', 'settings', function (array $body) use ($api): array {
+            return CmsSettings::save($api, $body);
+        }, ['admin' => true]);
 
         $api->route('GET', 'me', function () use ($api): array {
             $user = $api->user();

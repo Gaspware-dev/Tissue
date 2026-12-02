@@ -153,7 +153,7 @@ Post pages get `{{post.date}}`, `{{post.datetime}}`, `{{post.reading_time}}`, `{
 
 ### Outside world
 
-Everything here is optional and off by default. Accounts and keys are set under Plugins, CMS settings (secrets are stored encrypted); the layout switches are in Post design. Calls out go through Sneeze's `http()` and only to webmention.io, Buttondown, and the Mastodon, Bluesky and Plausible servers you type in.
+Everything here is optional and off by default. Accounts and keys are set on the **CMS Settings** page in the studio sidebar (secrets are stored encrypted and never shown again); the layout switches are in Post design. Calls out go through Sneeze's `http()` and only to webmention.io, Buttondown, and the Mastodon, Bluesky and Plausible servers you type in.
 
 - **Share links.** Plain links for Mastodon, Bluesky, LinkedIn and email at the end of a post. No script.
 - **Social image.** *Make a social image* draws a 1200×630 card with the post title (bundled DejaVu Sans Bold, see `assets/fonts/`), stores it in the media library and sets it as the post's social image.

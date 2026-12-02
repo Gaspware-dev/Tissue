@@ -123,7 +123,7 @@ trait CmsOutsideFeatures
         $api->on('scheduler.run', function () use ($api): void {
             // At most once an hour, and only when a webmention.io token is set.
             $last = strtotime((string) $api->option('mentions_checked_at', '')) ?: 0;
-            if ($last < time() - 3600 && trim((string) $api->option('webmention_token', '')) !== '') {
+            if ($last < time() - 3600 && trim((string) $api->secret('webmention_token')) !== '') {
                 $this->refreshMentions($api, false);
             }
         });
@@ -241,7 +241,7 @@ trait CmsOutsideFeatures
                 $tags[] = $script;
             }
         }
-        if (!empty($options['post_mentions']) && trim((string) $api->option('webmention_token', '')) !== '' && $site !== '') {
+        if (!empty($options['post_mentions']) && trim((string) $api->secret('webmention_token')) !== '' && $site !== '') {
             $tags[] = '<link rel="webmention" href="https://webmention.io/' . htmlspecialchars($site, ENT_QUOTES) . '/webmention">';
         }
         if (in_array('podcast.xml', $this->writtenPaths($api), true)) {
@@ -255,7 +255,7 @@ trait CmsOutsideFeatures
     /** @return array<string, mixed> */
     private function refreshMentions(PluginApi $api, bool $manual): array
     {
-        $token = trim((string) $api->option('webmention_token', ''));
+        $token = trim((string) $api->secret('webmention_token'));
         $domain = (string) parse_url($api->publicPath('/'), PHP_URL_HOST);
         if ($token === '' || $domain === '') {
             return $manual ? $this->fail('Add your webmention.io token under Plugins, CMS settings first') : ['added' => 0];
@@ -351,7 +351,7 @@ trait CmsOutsideFeatures
     private function postMastodon(PluginApi $api, array $post, string $title, string $url): array
     {
         $host = $this->hostSetting($api, 'mastodon_instance');
-        $token = trim((string) $api->option('mastodon_token', ''));
+        $token = trim((string) $api->secret('mastodon_token'));
         if ($host === '' || $token === '') {
             return ['ok' => false, 'error' => 'Set the Mastodon instance and access token under Plugins, CMS settings'];
         }
@@ -371,7 +371,7 @@ trait CmsOutsideFeatures
     {
         $host = $this->hostSetting($api, 'bluesky_pds');
         $handle = trim((string) $api->option('bluesky_handle', ''));
-        $password = trim((string) $api->option('bluesky_password', ''));
+        $password = trim((string) $api->secret('bluesky_password'));
         if ($host === '' || $handle === '' || $password === '') {
             return ['ok' => false, 'error' => 'Set the Bluesky server, handle and app password under Plugins, CMS settings'];
         }
@@ -397,7 +397,7 @@ trait CmsOutsideFeatures
     private function newsletterDraft(PluginApi $api, int $id): array
     {
         $post = $id > 0 ? (new CmsStore($api))->pages()->find($id) : null;
-        $key = trim((string) $api->option('buttondown_key', ''));
+        $key = trim((string) $api->secret('buttondown_key'));
         if ($post === null || empty($post['file'])) {
             return $this->fail('Publish the post first');
         }
@@ -462,7 +462,7 @@ trait CmsOutsideFeatures
     /** @return array<string, mixed> */
     private function plausibleStats(PluginApi $api, bool $fresh): array
     {
-        $key = trim((string) $api->option('plausible_key', ''));
+        $key = trim((string) $api->secret('plausible_key'));
         $site = trim((string) $api->option('plausible_site', '')) ?: (string) parse_url($api->publicPath('/'), PHP_URL_HOST);
         if ($key === '' || $site === '') {
             return ['configured' => false, 'pages' => []];
