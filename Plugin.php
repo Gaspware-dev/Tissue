@@ -1577,6 +1577,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                     'id' => $post['id'],
                     'slug' => $post['slug'],
                     'path' => CmsPublish::postPath($post),
+                    'address' => $api->publicPath(CmsPublish::postPath($post)),
+                    'title' => (string) ($post['title'] ?? ''),
                 ];
             }
             return [
@@ -3661,9 +3663,11 @@ HTML;
         <button type="button" class="btn btn--primary btn--sm" id="cms-new-post">New post</button>
         <select id="cms-template-pick" aria-label="Start from a template" hidden></select>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-calendar">Calendar</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-io" aria-expanded="false" aria-controls="cms-io">Import and export</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-comments" data-cms-admin hidden>Comments <span id="cms-comments-count"></span></button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-publish-posts">Publish posts</button>
       </div>
+      <div class="cms-publish-result" id="cms-publish-result" role="status" hidden></div>
       <p class="muted">Publishing writes posts/{title-date}.html for each post, posts.html, posts/index.json, feed.xml, a page and feed for each tag and category, and sitemap.xml. <span data-cms-admin hidden>Change how these pages look under <a href="#" data-cms-goto="design">Post design</a>.</span></p>
       <div class="cms-list-filters">
         <div class="cms-seg cms-seg--small" id="cms-post-filter" role="tablist" aria-label="Show">
@@ -3672,9 +3676,14 @@ HTML;
           <button type="button" data-filter="scheduled">Scheduled <span data-count="scheduled"></span></button>
           <button type="button" data-filter="draft">Drafts <span data-count="draft"></span></button>
           <button type="button" data-filter="pinned">Pinned <span data-count="pinned"></span></button>
+          <button type="button" data-filter="attention" title="Unsaved edits, or scheduled posts that are overdue">Needs attention <span data-count="attention"></span></button>
           <button type="button" data-filter="trash">Trash <span data-count="trash"></span></button>
         </div>
         <input type="search" id="cms-post-search" class="cms-list-search" placeholder="Search titles, tags, series" aria-label="Search posts">
+        <select id="cms-filter-term" class="cms-list-filter" aria-label="Category, tag or series"><option value="">Any category, tag or series</option></select>
+        <label class="cms-list-date">From <input type="date" id="cms-filter-from"></label>
+        <label class="cms-list-date">To <input type="date" id="cms-filter-to"></label>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-filter-reset" hidden>Clear filters</button>
       </div>
       <div class="cms-bulk" id="cms-bulk" hidden>
         <strong id="cms-bulk-count"></strong>
@@ -3688,8 +3697,7 @@ HTML;
         <h4>Comments waiting for approval</h4>
         <ul class="cms-comments-list" id="cms-comments-list"></ul>
       </div>
-      <details class="cms-io">
-        <summary>Import and export</summary>
+      <div class="cms-io" id="cms-io" hidden>
         <div class="cms-io__row">
           <select id="cms-import-format" aria-label="Import from"><option value="wxr">WordPress export (.xml)</option><option value="markdown">Markdown files (.md)</option><option value="json">JSON from this plugin</option></select>
           <input type="file" id="cms-import-file" multiple aria-label="Files to import">
@@ -3700,13 +3708,15 @@ HTML;
           <button type="button" class="btn btn--ghost btn--sm" id="cms-export-json">Export JSON</button>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-export-markdown">Export Markdown (zip)</button>
         </div>
-      </details>
+      </div>
       <div class="cms-calendar" id="cms-calendar" hidden>
         <div class="cms-calendar__bar">
           <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-prev" aria-label="Previous month">←</button>
           <strong id="cms-calendar-title"></strong>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-next" aria-label="Next month">→</button>
-          <span class="muted">Drag a draft or scheduled post to another day to reschedule it.</span>
+          <button type="button" class="btn btn--ghost btn--sm" id="cms-calendar-today">Today</button>
+          <span class="cms-cal-legend" aria-hidden="true"><i class="cms-cal-dot"></i>Draft <i class="cms-cal-dot is-scheduled"></i>Scheduled <i class="cms-cal-dot is-published"></i>Published</span>
+          <span class="muted">Click an empty day to start a draft there. Drag a draft or scheduled post to another day, or focus it and press Shift with the arrow keys.</span>
         </div>
         <div class="cms-cal" id="cms-calendar-grid"></div>
       </div>

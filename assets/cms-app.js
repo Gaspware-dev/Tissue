@@ -160,8 +160,18 @@ function wireWorkspace(sneeze, root, editors) {
 
   // ---------------------------------------------------------------- post list
 
+  const FILTER_KEY = 'tissue.cms.filter';
   let filter = 'all';
+  try {
+    const stored = window.localStorage.getItem(FILTER_KEY);
+    if (stored && /^(all|published|scheduled|draft|pinned|attention)$/.test(stored)) filter = stored;
+  } catch {
+    filter = 'all';
+  }
   let search = '';
+  let termFilter = '';
+  let dateFrom = '';
+  let dateTo = '';
   let sortKey = '';
   let sortDir = 1;
   let lastChecked = null;
@@ -174,6 +184,19 @@ function wireWorkspace(sneeze, root, editors) {
     scheduled: isScheduled,
     draft: (post) => post.status !== 'published',
     pinned: (post) => !!post.pinned,
+    // Edits kept only in this browser, or a post dated to go live that never reached the site.
+    attention: (post) => !!localDraft(Number(post.id)) || (post.status === 'published' && !post.scheduled && !post.file),
+  };
+  const matchesTerm = (post) => {
+    if (!termFilter) return true;
+    const [kind, name] = [termFilter.slice(0, termFilter.indexOf(':')), termFilter.slice(termFilter.indexOf(':') + 1)];
+    if (kind === 'series') return post.series === name;
+    return (kind === 'tag' ? post.tags : post.categories || []).includes(name);
+  };
+  const matchesDate = (post) => {
+    if (!dateFrom && !dateTo) return true;
+    const day = String(post.published_at || post.updated_at || '').slice(0, 10);
+    return !!day && (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
   };
   const matchesSearch = (post) => {
     if (!search) return true;
@@ -187,7 +210,7 @@ function wireWorkspace(sneeze, root, editors) {
     date: (a, b) => String(a.published_at || a.updated_at || '').localeCompare(String(b.published_at || b.updated_at || '')),
   };
   const visibleRows = () => {
-    const rows = (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch);
+    const rows = (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch).filter(matchesTerm).filter(matchesDate);
     if (sortKey && SORTS[sortKey]) rows.sort((a, b) => sortDir * SORTS[sortKey](a, b));
     return rows;
   };
@@ -229,6 +252,7 @@ function wireWorkspace(sneeze, root, editors) {
       scheduled: posts.filter(isScheduled).length,
       draft: posts.filter(FILTERS.draft).length,
       pinned: posts.filter(FILTERS.pinned).length,
+      attention: posts.filter(FILTERS.attention).length,
       trash: trashCount,
     };
     root.querySelectorAll('[data-count]').forEach((el) => {
@@ -242,9 +266,48 @@ function wireWorkspace(sneeze, root, editors) {
       (post.tags || []).forEach((name) => terms.add(name));
       if (post.series) series.add(post.series);
     });
+    fillTermFilter(posts);
     fillDatalist($('#cms-term-list'), [...terms, ...series]);
     fillDatalist($('#cms-series-list'), [...series]);
   };
+
+  function fillTermFilter(rows) {
+    const select = $('#cms-filter-term');
+    if (!select) return;
+    const groups = { category: new Set(), tag: new Set(), series: new Set() };
+    rows.forEach((post) => {
+      (post.categories || []).forEach((name) => groups.category.add(name));
+      (post.tags || []).forEach((name) => groups.tag.add(name));
+      if (post.series) groups.series.add(post.series);
+    });
+    const label = { category: 'Categories', tag: 'Tags', series: 'Series' };
+    select.innerHTML = '<option value="">Any category, tag or series</option>' + Object.keys(groups).filter((kind) => groups[kind].size).map((kind) => `<optgroup label="${label[kind]}">`
+      + [...groups[kind]].sort((a, b) => a.localeCompare(b)).map((name) => `<option value="${kind}:${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('') + '</optgroup>').join('');
+    select.value = termFilter;
+    if (select.value !== termFilter) termFilter = select.value;
+  }
+  const syncFilterUi = () => {
+    root.querySelectorAll('#cms-post-filter [data-filter]').forEach((el) => el.classList.toggle('is-active', el.dataset.filter === filter));
+    const any = !!(termFilter || dateFrom || dateTo);
+    $('#cms-filter-reset').hidden = !any;
+  };
+  $('#cms-filter-term')?.addEventListener('change', (event) => {
+    termFilter = event.target.value;
+    syncFilterUi();
+    renderPosts();
+  });
+  $('#cms-filter-from')?.addEventListener('change', (event) => { dateFrom = event.target.value; syncFilterUi(); renderPosts(); });
+  $('#cms-filter-to')?.addEventListener('change', (event) => { dateTo = event.target.value; syncFilterUi(); renderPosts(); });
+  $('#cms-filter-reset')?.addEventListener('click', () => {
+    termFilter = '';
+    dateFrom = '';
+    dateTo = '';
+    $('#cms-filter-term').value = '';
+    $('#cms-filter-from').value = '';
+    $('#cms-filter-to').value = '';
+    syncFilterUi();
+    renderPosts();
+  });
 
   const BULK_ACTIONS = [
     ['', 'Bulk action…'],
@@ -325,7 +388,14 @@ function wireWorkspace(sneeze, root, editors) {
     });
     const empty = $('#cms-post-empty');
     empty.hidden = rows.length > 0;
-    empty.textContent = search ? 'No posts match the search.' : (filter === 'trash' ? 'The trash is empty.' : 'No posts here yet.');
+    const narrowed = !!(search || termFilter || dateFrom || dateTo);
+    if (!rows.length && !narrowed && filter === 'all' && !posts.length) {
+      empty.innerHTML = '<strong>No posts yet.</strong> Write the first one, or bring posts over from another site.'
+        + ' <button type="button" class="btn btn--primary btn--sm" data-cms-empty="new">New post</button>'
+        + ' <button type="button" class="btn btn--ghost btn--sm" data-cms-empty="import">Import posts</button>';
+    } else {
+      empty.textContent = narrowed ? 'No posts match the search or filters.' : (filter === 'trash' ? 'The trash is empty.' : (filter === 'attention' ? 'Nothing needs attention.' : 'No posts here.'));
+    }
     $('#cms-trash-note').hidden = filter !== 'trash';
     $('#cms-empty-trash').hidden = trash.length === 0;
     renderCounts();
@@ -359,6 +429,7 @@ function wireWorkspace(sneeze, root, editors) {
     posts.splice(0, posts.length, ...(data.posts || []));
     trashCount = Number(data.trash_count || 0);
     if (filter === 'trash') await loadTrash();
+    syncFilterUi();
     renderPosts();
     loadFound().catch(() => {});
   };
@@ -367,7 +438,13 @@ function wireWorkspace(sneeze, root, editors) {
     const button = event.target.closest('[data-filter]');
     if (!button) return;
     filter = button.dataset.filter;
-    root.querySelectorAll('#cms-post-filter [data-filter]').forEach((el) => el.classList.toggle('is-active', el === button));
+    syncFilterUi();
+    try {
+      if (filter === 'trash') window.localStorage.removeItem(FILTER_KEY);
+      else window.localStorage.setItem(FILTER_KEY, filter);
+    } catch {
+      // The choice just is not remembered.
+    }
     selected.clear();
     if (filter === 'trash') {
       try {
@@ -378,6 +455,19 @@ function wireWorkspace(sneeze, root, editors) {
     }
     renderPosts();
   });
+
+  $('#cms-post-empty')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-cms-empty]');
+    if (!button) return;
+    if (button.dataset.cmsEmpty === 'new') openEditor(0);
+    else setIo(true);
+  });
+  const setIo = (on) => {
+    $('#cms-io').hidden = !on;
+    $('#cms-toggle-io')?.setAttribute('aria-expanded', String(on));
+    if (on) $('#cms-import-file')?.focus();
+  };
+  $('#cms-toggle-io')?.addEventListener('click', () => setIo($('#cms-io').hidden));
 
   $('#cms-post-search')?.addEventListener('input', (event) => {
     search = event.target.value.trim().toLowerCase();
@@ -522,14 +612,33 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
-  $('#cms-publish-posts')?.addEventListener('click', async () => {
+  $('#cms-publish-posts')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const box = $('#cms-publish-result');
+    button.disabled = true;
+    button.textContent = 'Publishing…';
     try {
       const data = await call('posts/publish', { method: 'POST', body: '{}' });
-      note(`Published ${data.posts?.length || 0} posts`);
+      const count = data.posts?.length || 0;
+      note(`Published ${count} ${count === 1 ? 'post' : 'posts'}`);
+      const links = (data.posts || []).slice(0, 5).map((row) => `<a href="${escapeHtml(row.address || '#')}" target="_blank" rel="noopener">${escapeHtml(row.title || row.slug)}</a>`).join(', ');
+      const warnings = (data.warnings || []).map((text) => `<li>${escapeHtml(text)}</li>`).join('');
+      box.innerHTML = `<p><strong>Published ${count} ${count === 1 ? 'post' : 'posts'}</strong> with posts.html, the feeds, tag and category pages and the sitemap`
+        + `${data.pages_republished ? `, and republished ${data.pages_republished} ${data.pages_republished === 1 ? 'page' : 'pages'} that list posts` : ''}.</p>`
+        + (links ? `<p>${links}${count > 5 ? `, and ${count - 5} more` : ''}</p>` : '')
+        + (warnings ? `<ul class="cms-publish-result__warnings">${warnings}</ul>` : '')
+        + '<button type="button" class="btn btn--ghost btn--sm" data-cms-dismiss>Dismiss</button>';
+      box.hidden = false;
       loadFound().catch(() => {});
     } catch (error) {
       note(error.message || 'Publish failed', true);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Publish posts';
     }
+  });
+  $('#cms-publish-result')?.addEventListener('click', (event) => {
+    if (event.target.closest('[data-cms-dismiss]')) $('#cms-publish-result').hidden = true;
   });
 
   // ------------------------------------------------- announce, newsletter, social image, comments
@@ -817,9 +926,45 @@ function wireWorkspace(sneeze, root, editors) {
   $('#cms-toggle-calendar')?.addEventListener('click', () => showCalendar($('#cms-calendar').hidden));
   $('#cms-calendar-prev')?.addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() - 1); renderCalendar(); });
   $('#cms-calendar-next')?.addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });
-  $('#cms-calendar-grid')?.addEventListener('click', (event) => {
+  $('#cms-calendar-today')?.addEventListener('click', () => {
+    calendarMonth = new Date();
+    calendarMonth.setDate(1);
+    renderCalendar();
+  });
+  $('#cms-calendar-grid')?.addEventListener('click', async (event) => {
     const open = event.target.closest('[data-cal-open]');
-    if (open) openEditor(Number(open.dataset.calOpen));
+    if (open) {
+      openEditor(Number(open.dataset.calOpen));
+      return;
+    }
+    // A click on an empty part of a day starts a draft dated to that day.
+    const cell = event.target.closest('[data-cal-day]');
+    if (!cell) return;
+    await openEditor(0);
+    const [y, m, d] = cell.dataset.calDay.split('-');
+    $('#cms-post-published-at').value = `${y}-${m}-${d}T09:00`;
+    $('#cms-post-published-at').dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  // Keyboard alternative to dragging: Shift with the arrow keys moves a focused draft or scheduled post.
+  $('#cms-calendar-grid')?.addEventListener('keydown', async (event) => {
+    const button = event.target.closest('[data-cal-drag]');
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+    if (!button || !event.shiftKey || !step) return;
+    event.preventDefault();
+    const id = Number(button.dataset.calDrag);
+    const post = posts.find((item) => Number(item.id) === id);
+    const from = new Date(`${String(post?.published_at || '').slice(0, 10)}T12:00:00`);
+    if (!post || Number.isNaN(from.getTime())) return;
+    from.setDate(from.getDate() + step);
+    try {
+      await call('posts/reschedule', { method: 'POST', body: JSON.stringify({ id, date: dayKey(from) }) });
+      await loadPosts();
+      renderCalendar();
+      $(`#cms-calendar-grid [data-cal-drag="${id}"]`)?.focus();
+      note(`Moved to ${dayKey(from)}`);
+    } catch (error) {
+      note(error.message || 'Could not move the post', true);
+    }
   });
   $('#cms-calendar-grid')?.addEventListener('dragstart', (event) => {
     const drag = event.target.closest('[data-cal-drag]');
