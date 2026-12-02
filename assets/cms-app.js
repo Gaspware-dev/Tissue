@@ -86,6 +86,40 @@ function wireWorkspace(sneeze, root, editors) {
     sneeze.studio.notify(message, isError);
   };
 
+  let toastTimer = 0;
+  const toast = (message, undo = null) => {
+    let el = $('#cms-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'cms-toast';
+      el.className = 'cms-toast';
+      el.setAttribute('role', 'status');
+      root.appendChild(el);
+    }
+    el.textContent = '';
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
+    if (undo) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn--ghost btn--sm';
+      button.textContent = 'Undo';
+      button.addEventListener('click', async () => {
+        el.hidden = true;
+        try {
+          await undo();
+        } catch (error) {
+          note(error.message || 'Undo failed', true);
+        }
+      });
+      el.appendChild(button);
+    }
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 8000);
+  };
+
   const call = async (path, options) => {
     const data = await sneeze.api(`api/plugin/${sneeze.plugin.id}/${path}`, options);
     if (data && data.ok === false) {
@@ -128,6 +162,9 @@ function wireWorkspace(sneeze, root, editors) {
 
   let filter = 'all';
   let search = '';
+  let sortKey = '';
+  let sortDir = 1;
+  let lastChecked = null;
   const selected = new Set();
   const isScheduled = (post) => post.status === 'published' && !!post.scheduled;
   const isLive = (post) => post.status === 'published' && !post.scheduled;
@@ -144,7 +181,40 @@ function wireWorkspace(sneeze, root, editors) {
       .join(' ').toLowerCase();
     return search.split(/\s+/).every((word) => hay.includes(word));
   };
-  const visibleRows = () => (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch);
+  const SORTS = {
+    title: (a, b) => String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' }),
+    status: (a, b) => (isScheduled(a) ? 'b' : a.status === 'published' ? 'c' : 'a').localeCompare(isScheduled(b) ? 'b' : b.status === 'published' ? 'c' : 'a'),
+    date: (a, b) => String(a.published_at || a.updated_at || '').localeCompare(String(b.published_at || b.updated_at || '')),
+  };
+  const visibleRows = () => {
+    const rows = (filter === 'trash' ? trash : posts.filter(FILTERS[filter] || FILTERS.all)).filter(matchesSearch);
+    if (sortKey && SORTS[sortKey]) rows.sort((a, b) => sortDir * SORTS[sortKey](a, b));
+    return rows;
+  };
+  const renderSort = () => {
+    root.querySelectorAll('#cms-post-table [data-sort]').forEach((button) => {
+      const on = button.dataset.sort === sortKey;
+      button.closest('th')?.setAttribute('aria-sort', on ? (sortDir > 0 ? 'ascending' : 'descending') : 'none');
+      button.classList.toggle('is-sorted', on);
+      button.dataset.dir = on ? (sortDir > 0 ? '↑' : '↓') : '';
+    });
+  };
+  // Click a header: first sort, then reverse, then back to the default order.
+  $('#cms-post-table')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sort]');
+    if (!button) return;
+    const key = button.dataset.sort;
+    if (sortKey !== key) {
+      sortKey = key;
+      sortDir = key === 'date' ? -1 : 1;
+    } else if ((key === 'date') === (sortDir < 0)) {
+      sortDir = -sortDir;
+    } else {
+      sortKey = '';
+      sortDir = 1;
+    }
+    renderPosts();
+  });
 
   const statusLabel = (post) => {
     if (filter === 'trash') return `In trash, deleted ${formatDay(post.purge_at)}`;
@@ -243,7 +313,9 @@ function wireWorkspace(sneeze, root, editors) {
         : `<button type="button" class="cms-table__title" data-open="${id}">${escapeHtml(post.title || '(no title)')}</button>`;
       const actions = filter === 'trash'
         ? `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-restore="${id}">Restore</button><button type="button" class="btn btn--ghost btn--sm" data-purge="${id}">Delete for good</button></span>`
-        : `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-duplicate="${id}">Duplicate</button></span>`;
+        : `<span class="cms-table__actions"><button type="button" class="btn btn--ghost btn--sm" data-duplicate="${id}">Duplicate</button>`
+          + (isLive(post) && post.address ? `<a class="btn btn--ghost btn--sm" href="${escapeHtml(post.address)}" target="_blank" rel="noopener">View live</a>` : '')
+          + `<button type="button" class="btn btn--ghost btn--sm" data-trash="${id}">Move to trash</button></span>`;
       tr.innerHTML = `<td class="cms-table__check"><input type="checkbox" data-select="${id}" aria-label="Select ${escapeHtml(post.title)}"${selected.has(id) ? ' checked' : ''}></td>`
         + `<td>${title}${badges.length ? `<span class="cms-badges">${badges.join('')}</span>` : ''}${actions}</td>`
         + `<td class="cms-table__status cms-status--${filter === 'trash' ? 'trash' : (isScheduled(post) ? 'scheduled' : post.status)}">${escapeHtml(statusLabel(post))}</td>`
@@ -258,6 +330,7 @@ function wireWorkspace(sneeze, root, editors) {
     $('#cms-empty-trash').hidden = trash.length === 0;
     renderCounts();
     renderBulk();
+    renderSort();
   };
 
   const loadTrash = async () => {
@@ -311,10 +384,22 @@ function wireWorkspace(sneeze, root, editors) {
     renderPosts();
   });
 
+  // A change event carries no modifier keys, so the click before it tells whether Shift was held.
+  let shiftHeld = false;
+  $('#cms-post-list')?.addEventListener('click', (event) => { shiftHeld = event.shiftKey; }, true);
   $('#cms-post-list')?.addEventListener('change', (event) => {
     const box = event.target.closest('[data-select]');
     if (!box) return;
     const id = Number(box.dataset.select);
+    const ids = visibleRows().map((post) => Number(post.id));
+    if (shiftHeld && lastChecked !== null && ids.includes(lastChecked)) {
+      const [from, to] = [ids.indexOf(lastChecked), ids.indexOf(id)].sort((a, b) => a - b);
+      ids.slice(from, to + 1).forEach((item) => (box.checked ? selected.add(item) : selected.delete(item)));
+      lastChecked = id;
+      renderPosts();
+      return;
+    }
+    lastChecked = id;
     if (box.checked) selected.add(id);
     else selected.delete(id);
     box.closest('tr')?.classList.toggle('is-selected', box.checked);
@@ -365,6 +450,13 @@ function wireWorkspace(sneeze, root, editors) {
         purge: `Deleted ${what} for good`,
       }[action] || `Updated ${what}. Publish posts to update the site.`;
       note(n ? done : 'Nothing to change');
+      if (n && action === 'trash') {
+        toast(done, async () => {
+          await call('posts/bulk', { method: 'POST', body: JSON.stringify({ ids, action: 'restore', value: '' }) });
+          await loadPosts();
+          note(`Restored ${what} as drafts`);
+        });
+      }
     } catch (error) {
       note(error.message || 'Bulk action failed', true);
     }
@@ -379,8 +471,11 @@ function wireWorkspace(sneeze, root, editors) {
     const restore = event.target.closest('[data-restore]');
     const purge = event.target.closest('[data-purge]');
     const duplicate = event.target.closest('[data-duplicate]');
+    const trashRow = event.target.closest('[data-trash]');
     try {
-      if (duplicate) {
+      if (trashRow) {
+        await trashWithUndo(Number(trashRow.dataset.trash));
+      } else if (duplicate) {
         await duplicatePost(Number(duplicate.dataset.duplicate));
       } else if (restore) {
         const data = await call('posts/restore', { method: 'POST', body: JSON.stringify({ id: Number(restore.dataset.restore) }) });
@@ -398,6 +493,22 @@ function wireWorkspace(sneeze, root, editors) {
       note(error.message || 'That did not work', true);
     }
   });
+
+  // Moving to the trash needs no confirmation: the toast offers Undo, and the trash keeps posts 30 days.
+  const trashWithUndo = async (id, afterTrash = null) => {
+    const post = posts.find((item) => Number(item.id) === id) || current;
+    await call(`posts?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    storeDraft(id, null);
+    if (afterTrash) await afterTrash();
+    else await loadPosts();
+    const live = post?.status === 'published';
+    const message = `Moved “${post?.title || 'the post'}” to the trash.${live ? ' Publish posts to take it off the site.' : ''}`;
+    toast(message, async () => {
+      await call('posts/restore', { method: 'POST', body: JSON.stringify({ id }) });
+      await loadPosts();
+      note('Restored as a draft');
+    });
+  };
 
   $('#cms-empty-trash')?.addEventListener('click', async () => {
     if (!window.confirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`)) return;
@@ -1079,6 +1190,9 @@ function wireWorkspace(sneeze, root, editors) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       save(false);
+    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      save(true);
     }
   });
 
@@ -1089,13 +1203,11 @@ function wireWorkspace(sneeze, root, editors) {
       await closeEditor();
       return;
     }
-    if (!window.confirm('Move this post to the trash? You can restore it for 30 days.')) return;
     try {
-      await call(`posts?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-      storeDraft(Number(id), null);
-      dirty = false;
-      await closeEditor();
-      note(current?.status === 'published' ? 'Moved to the trash. Publish posts to take it off the site.' : 'Moved to the trash');
+      await trashWithUndo(Number(id), async () => {
+        dirty = false;
+        await closeEditor();
+      });
     } catch (error) {
       note(error.message || 'Could not move it to the trash', true);
     }
@@ -1174,6 +1286,56 @@ function wireWorkspace(sneeze, root, editors) {
     const text = htmlText(payload.body_html);
     const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
     $('#cms-word-count').textContent = words ? `${words} ${words === 1 ? 'word' : 'words'} · ${Math.max(1, Math.round(words / 220))} min read` : '';
+    refreshSummaries(payload, future);
+  }
+
+  // Each sidebar section keeps its open state in this browser and says what is inside while it is closed.
+  const SIDE_KEY = 'tissue.cms.side';
+  const sideKey = (box) => (box.querySelector('summary')?.firstChild?.textContent || '').trim();
+  const sideState = () => {
+    try {
+      return JSON.parse(window.localStorage.getItem(SIDE_KEY) || '{}') || {};
+    } catch (error) {
+      return {};
+    }
+  };
+  const sideBoxes = [...root.querySelectorAll('.cms-side')];
+  const savedSides = sideState();
+  sideBoxes.forEach((box) => {
+    const name = sideKey(box);
+    if (name && typeof savedSides[name] === 'boolean') box.open = savedSides[name];
+    const summary = box.querySelector('summary');
+    const hint = document.createElement('span');
+    hint.className = 'cms-side__sum muted';
+    summary.appendChild(hint);
+    box.addEventListener('toggle', () => {
+      const state = sideState();
+      state[name] = box.open;
+      try {
+        window.localStorage.setItem(SIDE_KEY, JSON.stringify(state));
+      } catch (error) {
+        // Private mode: the sections just reset next time.
+      }
+    });
+  });
+  function refreshSummaries(payload, future) {
+    const val = (id) => String($(`#${id}`)?.value || '').trim();
+    const count = (id) => val(id).split(',').map((item) => item.trim()).filter(Boolean).length;
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const seoIssues = [!val('cms-post-seo-description') && !val('cms-post-excerpt'), val('cms-post-seo-title').length > 60, val('cms-post-seo-description').length > 160].filter(Boolean).length;
+    const sums = {
+      Publishing: `${payload.status === 'published' ? (future ? 'Scheduled' : 'Published') : 'Draft'}${payload.published_at ? ` · ${formatDay(payload.published_at)}` : ''}${payload.pinned ? ' · pinned' : ''}`,
+      'Post type': $('#cms-post-type')?.selectedOptions[0]?.textContent.split(' (')[0] || '',
+      'Categories, tags and series': [count('cms-post-categories') && plural(count('cms-post-categories'), 'category', 'categories'), count('cms-post-tags') && plural(count('cms-post-tags'), 'tag', 'tags'), val('cms-post-series')].filter(Boolean).join(' · '),
+      'Featured image': val('cms-post-featured') ? 'Set' : '',
+      Excerpt: val('cms-post-excerpt') ? 'Set' : '',
+      Author: val('cms-post-author-name'),
+      'SEO and social': seoIssues ? plural(seoIssues, 'warning', 'warnings') : (val('cms-post-seo-title') || val('cms-post-seo-description') ? 'OK' : ''),
+    };
+    sideBoxes.forEach((box) => {
+      const hint = box.querySelector('.cms-side__sum');
+      if (hint) hint.textContent = sums[sideKey(box)] ? sums[sideKey(box)] : '';
+    });
   }
 
   // ------------------------------------------------- history, comments, review

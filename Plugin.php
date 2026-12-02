@@ -1254,7 +1254,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
             $this->purgeExpiredTrash($api, $store);
             return [
-                'posts' => array_map([$this, 'withSchedule'], $this->sortedPosts($store->posts())),
+                'posts' => array_map(function (array $post) use ($api): array {
+                    $post = $this->withSchedule($post);
+                    $post['address'] = !empty($post['file']) ? $api->publicPath(CmsPublish::postPath($post)) : '';
+                    return $post;
+                }, $this->sortedPosts($store->posts())),
                 'trash_count' => count($store->trash()),
             ];
         });
@@ -3709,7 +3713,7 @@ HTML;
         <table class="cms-table" id="cms-post-table">
           <thead><tr>
             <th class="cms-table__check"><input type="checkbox" id="cms-select-all" aria-label="Select all"></th>
-            <th>Title</th><th>Status</th><th class="cms-table__hide-sm">Categories and tags</th><th>Date</th>
+            <th aria-sort="none"><button type="button" class="cms-sort" data-sort="title">Title</button></th><th aria-sort="none"><button type="button" class="cms-sort" data-sort="status">Status</button></th><th class="cms-table__hide-sm">Categories and tags</th><th aria-sort="none"><button type="button" class="cms-sort" data-sort="date">Date</button></th>
           </tr></thead>
           <tbody id="cms-post-list"></tbody>
         </table>
@@ -3733,8 +3737,8 @@ HTML;
         <span class="cms-editor__spacer"></span>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-focus-post" title="Hide the studio around the editor (Esc leaves)">Focus</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-preview-post">Preview</button>
-        <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post">Save</button>
-        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish">Save and publish</button>
+        <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post" title="Save (Ctrl or Cmd + S)">Save</button>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Save and publish (Ctrl or Cmd + Enter)">Save and publish</button>
       </header>
       <div class="cms-editor__banner" id="cms-draft-banner" hidden>
         <span id="cms-draft-text"></span>
@@ -3787,7 +3791,7 @@ HTML;
               <small class="muted" id="cms-series-note">Posts with the same series name get “Part 1 of 3” and links between the parts, oldest first.</small>
             </div>
           </details>
-          <details class="cms-side" open>
+          <details class="cms-side">
             <summary>Featured image</summary>
             <figure class="cms-featured" id="cms-featured-figure" hidden><img id="cms-featured-preview" alt=""></figure>
             <div class="cms-image-field"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-featured">Library</button><button type="button" class="btn btn--ghost btn--sm" id="cms-upload-featured">Upload</button><button type="button" class="btn btn--ghost btn--sm" id="cms-clear-featured" hidden>Remove</button><input type="file" id="cms-upload-featured-file" accept="image/*" hidden></div>
@@ -3853,7 +3857,7 @@ HTML;
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-run-check">Check the post</button><button type="button" class="btn btn--ghost btn--sm" id="cms-check-links">Also check links</button></p>
             <div class="cms-check-out muted" id="cms-check-out" aria-live="polite">Word count, readability, an SEO checklist and missing alt text.</div>
           </details>
-          <details class="cms-side" id="cms-revisions-box" open>
+          <details class="cms-side" id="cms-revisions-box">
             <summary>History, comments and review</summary>
             <p class="muted cms-side__help">Every save is kept in the page history. Restoring a version there brings back its title, text and SEO fields.</p>
             <p class="cms-side__actions"><button type="button" class="btn btn--ghost btn--sm" id="cms-open-history">Version history</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-comments">Comments</button><button type="button" class="btn btn--ghost btn--sm" id="cms-open-review">Review</button></p>
