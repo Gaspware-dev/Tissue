@@ -9,9 +9,27 @@ declare(strict_types=1);
  */
 final class CmsBlocks
 {
+    use CmsTissueBlocks;
+
     public const LATEST = 'cms_latest_posts';
     public const TAGS = 'cms_tag_list';
     public const ARCHIVE = 'cms_archive';
+
+    // Tissue blocks (3.0.0). Slugs carry the tissue- prefix.
+    public const POSTS_LIST = 'tissue_posts_list';
+    public const LATEST_COMPACT = 'tissue_latest_posts';
+    public const PAGINATION = 'tissue_pagination';
+    public const POST_FIELD = 'tissue_post_field';
+    public const POST_NAV = 'tissue_post_nav';
+    public const CATEGORIES = 'tissue_categories';
+    public const TERMS = 'tissue_terms';
+    public const TAG_CLOUD = 'tissue_tag_cloud';
+    public const ARCHIVES = 'tissue_archives';
+    public const TITLE = 'tissue_archive_title';
+    public const TOC = 'tissue_toc';
+
+    /** Most posts one block lists. */
+    public const MAX_COUNT = 50;
 
     /** Block slugs, compared the way CmsStore::blockSlug normalises them. */
     public static function kind(string $slug): ?string
@@ -20,6 +38,17 @@ final class CmsBlocks
             'cms-latest-posts' => self::LATEST,
             'cms-tag-list' => self::TAGS,
             'cms-archive' => self::ARCHIVE,
+            'tissue-posts-list' => self::POSTS_LIST,
+            'tissue-latest-posts' => self::LATEST_COMPACT,
+            'tissue-pagination' => self::PAGINATION,
+            'tissue-post-field' => self::POST_FIELD,
+            'tissue-post-nav' => self::POST_NAV,
+            'tissue-categories' => self::CATEGORIES,
+            'tissue-terms' => self::TERMS,
+            'tissue-tag-cloud' => self::TAG_CLOUD,
+            'tissue-archives' => self::ARCHIVES,
+            'tissue-archive-title' => self::TITLE,
+            'tissue-toc' => self::TOC,
             default => null,
         };
     }
@@ -58,11 +87,16 @@ final class CmsBlocks
      * @param array<string, mixed> $data the block's own fields
      * @param list<array<string, mixed>> $items listed posts as CmsPublish::indexItem rows, newest first
      * @param callable(string, string): string $termHref link for a tag or category
+     * @param array<string, mixed> $ctx what the page around the block knows: post, older, newer, toc,
+     *        term, page (number), page_href (callable), list (the page's paginated list block data)
      * @return array<string, mixed>
      */
-    public static function data(string $kind, array $data, array $items, callable $termHref, string $postsUrl): array
+    public static function data(string $kind, array $data, array $items, callable $termHref, string $postsUrl, array $ctx = []): array
     {
         $data['posts_url'] = $postsUrl;
+        if (str_starts_with($kind, 'tissue_')) {
+            return self::tissue($kind, $data, $items, $termHref, $ctx);
+        }
         if ($kind === self::LATEST) {
             // Pinned posts come first, then the newest.
             $matching = CmsPublish::pinnedFirst($items);
@@ -158,6 +192,7 @@ final class CmsBlocks
     public static function definitions(): array
     {
         return [
+            ...CmsTissueBlockDefs::all(),
             [
                 'name' => 'Latest posts',
                 'slug' => self::LATEST,
