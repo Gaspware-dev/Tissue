@@ -9,6 +9,8 @@ require_once __DIR__ . '/../src/CmsPublish.php';
 require_once __DIR__ . '/../src/CmsDesign.php';
 require_once __DIR__ . '/../src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/../src/CmsScan.php';
+require_once __DIR__ . '/../src/CmsTissueBlocks.php';
+require_once __DIR__ . '/../src/CmsTissueBlockDefs.php';
 require_once __DIR__ . '/../src/CmsBlocks.php';
 require_once __DIR__ . '/../src/CmsContent.php';
 require_once __DIR__ . '/../src/CmsOutside.php';
@@ -649,6 +651,8 @@ checkSame(CmsOutside::shareButtons('https://x.test/p', 'Hi', ['nope']), '', 'no 
 checkSame(CmsOutside::newsletterForm('bad name!'), '', 'newsletter form rejects a bad name');
 checkSame(CmsOutside::plausibleScript('plausible.io', 'not a host'), '', 'Plausible script rejects a bad site');
 check(str_contains(CmsOutside::mentions([['author' => '', 'url' => 'https://a.test/x', 'type' => 'in-reply-to', 'text' => 'Reply', 'at' => '']]), 'a.test</a> replied: Reply'), 'mentions fall back to the host name');
+
+require __DIR__ . '/blocks.php';
 
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} failed\n");

@@ -81,6 +81,16 @@ The page keeps its own address. When it is published, `posts.html`, `posts/index
 
 Three blocks in the **cms** group show posts on any page: **Latest posts** (how many, filter by tag or category, images, dates, excerpts, a link to all posts), **Tag list** (tags or categories, linked to their pages, with counts), and **Post archive** (posts grouped by month or year). They list CMS posts, hand-made files, and listed pages, and are filled in when the page is compiled (the `block.data` hook). A page that uses one is remembered when it is saved, and **Publish posts** (and a scheduled post going live) republishes those pages with `rebuildPages()`, so they never show an old list. A global section with one of these blocks makes every page republish.
 
+**Tissue blocks (3.0).** The **tissue** group adds eleven blocks, all filled in at compile time and published as plain HTML with no script and no call to `/sneeze/`:
+
+- **Posts list**: count (1–50), category, tag, order, and show image, excerpt, date and author. Variants: list, grid, cards. **Latest posts (compact)** is the same list preset to five linked titles.
+- **Pagination**: previous and next and numbered links. A Posts list with *Split into pages* on makes the plugin publish `/blog/page/2/`, `/blog/page/3/` and so on as static files next to the page, and the Pagination block links to them. Pages no longer needed are removed.
+- **Post field** (title, excerpt, featured image, date, modified date, author name, author bio, categories, tags, time to read at 200 words a minute, read more link) and **Previous / next post**, for a post's own blocks. They show nothing on a page that is not a post. The author bio comes from the post's `author_bio` or the matching Sneeze user's `bio`.
+- **Categories list**, **Terms list** (tags, categories or authors), **Tag cloud** (weights as `tissue-cloud-1` to `-5`), **Archives** (by month or year), and **Archive / query title**, which names the term on a term page (or the term set in its own fields).
+- **Table of contents**: built from the post's headings when it is published; the plugin gives those headings anchors even when the Design option is off.
+
+A page that uses any of them is republished when posts are published, changed or deleted, the same way as the 2.2 blocks, which stay.
+
 The site gets a link to the posts feed in every page's `<head>` once `feed.xml` exists.
 
 The `posts/` address prefix is reserved for the CMS: the studio refuses to create or rename a page into `posts/…`. Sneeze also refuses a new page with the slug `posts` itself; a `posts` page that already exists keeps working and keeps `posts.html`.

@@ -9,6 +9,8 @@ require_once __DIR__ . '/src/CmsPublish.php';
 require_once __DIR__ . '/src/CmsDesign.php';
 require_once __DIR__ . '/src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/src/CmsScan.php';
+require_once __DIR__ . '/src/CmsTissueBlocks.php';
+require_once __DIR__ . '/src/CmsTissueBlockDefs.php';
 require_once __DIR__ . '/src/CmsBlocks.php';
 require_once __DIR__ . '/src/CmsContent.php';
 require_once __DIR__ . '/src/CmsImport.php';
@@ -70,27 +72,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             if ($this->syncing || ($scope !== 'all' && $scope !== 'page')) {
                 return;
             }
-            $ids = array_map('intval', (array) ($context['page_ids'] ?? []));
-            $wasListed = array_map('intval', (array) $api->option('listed_page_ids', []));
-            $this->resetCaches();
-            if ($scope === 'all') {
-                // Publish all publishes every page, drafts too: put draft and scheduled posts back.
-                $this->syncPublication($api, $ids);
-                return;
-            }
-            $postIds = array_values(array_intersect($ids, $this->postIds($api)));
-            if ($postIds !== []) {
-                // A post was published from the canvas (Pro mode) or by the scheduler: a draft
-                // published by hand goes live now, under its own file name. Then the other posts'
-                // older, newer and related links, the lists and the feeds follow.
-                $this->goLive($api, $postIds);
-                $this->syncPublication($api, $postIds);
-                return;
-            }
-            $this->publishStatic($api);
-            // A page listed on posts.html changed, so pages with Latest posts and the like follow.
-            if ($scope === 'page' && array_intersect($ids, array_merge($wasListed, $this->listedPageIds($api))) !== []) {
-                $this->rebuildDynamicPages($api, $ids);
+            try {
+                $this->onPublishFinished($api, $scope, $context);
+            } finally {
+                // Pages 2, 3... of a Posts list follow whatever was just published.
+                $this->publishPaginated($api);
             }
         });
 
@@ -193,7 +179,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             if ($kind === null || !is_array($value)) {
                 return $value;
             }
-            return $this->dynamicBlockData($api, $kind, $value);
+            return $this->dynamicBlockData($api, $kind, $value, is_array($context['page'] ?? null) ? $context['page'] : []);
         });
 
         $api->filter('head.tags', function (mixed $value, array $context) use ($api): mixed {
@@ -478,6 +464,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $this->publishStatic($api);
             $api->refreshSiteFiles();
             $this->republished = $this->rebuildDynamicPages($api);
+            $this->publishPaginated($api);
             return $this->publishedPosts($store->posts());
         } finally {
             $this->syncing = false;
@@ -578,6 +565,33 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         return $legacy > 0 ? (string) $legacy : 'p' . (int) ($post['id'] ?? 0);
     }
 
+    /** @param array<string, mixed> $context */
+    private function onPublishFinished(PluginApi $api, string $scope, array $context): void
+    {
+        $ids = array_map('intval', (array) ($context['page_ids'] ?? []));
+        $wasListed = array_map('intval', (array) $api->option('listed_page_ids', []));
+        $this->resetCaches();
+        if ($scope === 'all') {
+            // Publish all publishes every page, drafts too: put draft and scheduled posts back.
+            $this->syncPublication($api, $ids);
+            return;
+        }
+        $postIds = array_values(array_intersect($ids, $this->postIds($api)));
+        if ($postIds !== []) {
+            // A post was published from the canvas (Pro mode) or by the scheduler: a draft
+            // published by hand goes live now, under its own file name. Then the other posts'
+            // older, newer and related links, the lists and the feeds follow.
+            $this->goLive($api, $postIds);
+            $this->syncPublication($api, $postIds);
+            return;
+        }
+        $this->publishStatic($api);
+        // A page listed on posts.html changed, so pages with Latest posts and the like follow.
+        if ($scope === 'page' && array_intersect($ids, array_merge($wasListed, $this->listedPageIds($api))) !== []) {
+            $this->rebuildDynamicPages($api, $ids);
+        }
+    }
+
     /** Remember on the page whether it shows posts, so publishing posts can republish it. */
     private function markDynamicPage(PluginApi $api, int $id): void
     {
@@ -647,7 +661,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    private function dynamicBlockData(PluginApi $api, string $kind, array $data): array
+    private function dynamicBlockData(PluginApi $api, string $kind, array $data, array $page = []): array
     {
         $options = $this->design($api);
         if ($this->blockItems === null) {
@@ -656,7 +670,163 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 $this->blockItems[] = $this->itemFor($api, $post, $options);
             }
         }
-        return CmsBlocks::data($kind, $data, $this->blockItems, $this->termHref($api, $options), $api->publicPath(CmsPublish::INDEX_PATH));
+        $ctx = str_starts_with($kind, 'tissue_') ? $this->blockContext($api, $kind, $page, $options) : [];
+        return CmsBlocks::data($kind, $data, $this->blockItems, $this->termHref($api, $options), $api->publicPath(CmsPublish::INDEX_PATH), $ctx);
+    }
+
+    /** Page number the paginated copy being compiled shows; 1 for the page itself. */
+    private int $pageNum = 1;
+
+    /** True once a table of contents block has been seen while compiling, so headings get anchors. */
+    private bool $tocWanted = false;
+
+    /**
+     * What the page around a tissue block tells it: the current post (fields, older and newer
+     * post, headings), the term page it is on, and the page's paginated list.
+     *
+     * @param array<string, mixed> $page the page being compiled (block.data context)
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    private function blockContext(PluginApi $api, string $kind, array $page, array $options): array
+    {
+        $slug = trim((string) ($page['slug'] ?? ''), '/');
+        $id = (int) ($page['id'] ?? 0);
+        $ctx = ['page' => $this->pageNum];
+        if (in_array($kind, [CmsBlocks::POSTS_LIST, CmsBlocks::PAGINATION], true) && $id > 0) {
+            if ($kind === CmsBlocks::PAGINATION) {
+                try {
+                    $ctx['list'] = CmsBlocks::paginatedList(is_array($api->page($id)['blocks'] ?? null) ? $api->page($id)['blocks'] : []);
+                } catch (Throwable) {
+                    $ctx['list'] = null;
+                }
+            }
+            $ctx['page_href'] = fn (int $n): string => $this->pagedHref($api, $slug, $n);
+        }
+        if ($kind === CmsBlocks::TITLE && preg_match('#^posts/(tag|category|author)/([^/]+)$#', $slug, $m)) {
+            foreach (CmsPublish::terms($this->listedPosts($api), $m[1]) as $name) {
+                if (CmsPublish::termSlug($name) === $m[2]) {
+                    $ctx['term'] = ['kind' => $m[1], 'name' => $name];
+                    break;
+                }
+            }
+        }
+        if (in_array($kind, [CmsBlocks::POST_FIELD, CmsBlocks::POST_NAV, CmsBlocks::TOC], true) && $id > 0) {
+            $post = (new CmsStore($api))->pages()->find($id);
+            if ($post !== null) {
+                $listed = $this->listedPosts($api);
+                $item = $this->itemFor($api, $post, $options);
+                $words = CmsPublish::plainText($post);
+                $item['words'] = $words === '' ? 0 : count(preg_split('/\s+/u', $words) ?: []);
+                $item['modified'] = CmsDesign::formatDate((string) ($post['updated_at'] ?? ''), (string) $options['date_format'], (bool) $options['date_show_time']);
+                $item['modified_datetime'] = CmsPublish::isoDate((string) ($post['updated_at'] ?? ''));
+                $item['author_bio'] = $this->authorBio($api, $post);
+                $media = $this->mediaFor($api, (string) ($post['featured_image'] ?? ''));
+                $item['image_alt'] = trim((string) ($media['alt'] ?? ''));
+                $ctx['post'] = $item;
+                $near = CmsPublish::neighbours($listed, $post);
+                $ctx['older'] = $near['older'] === null ? null : $this->itemFor($api, $near['older'], $options);
+                $ctx['newer'] = $near['newer'] === null ? null : $this->itemFor($api, $near['newer'], $options);
+                if ($kind === CmsBlocks::TOC) {
+                    $this->tocWanted = true;
+                    $ctx['toc'] = CmsContent::render((string) ($post['body_html'] ?? ''), ['anchors' => true, 'toc' => 'off', 'blocks' => false])['toc'];
+                }
+            }
+        }
+        return $ctx;
+    }
+
+    /** Bio for a post's author: the post's own, else the matching Sneeze user's, else empty. */
+    private function authorBio(PluginApi $api, array $post): string
+    {
+        $bio = trim((string) ($post['author_bio'] ?? ''));
+        $name = trim((string) ($post['author_name'] ?? ''));
+        if ($bio !== '' || $name === '') {
+            return $bio;
+        }
+        try {
+            foreach ($api->users() as $user) {
+                $names = [(string) ($user['username'] ?? ''), (string) ($user['display_name'] ?? ''), (string) ($user['name'] ?? '')];
+                if (in_array($name, $names, true)) {
+                    return trim((string) ($user['bio'] ?? $user['about'] ?? ''));
+                }
+            }
+        } catch (Throwable) {
+            // No user list: no bio.
+        }
+        return '';
+    }
+
+    /** Address of page $n of a paginated listing page: the page itself, then slug/page/N/. */
+    private function pagedHref(PluginApi $api, string $slug, int $n): string
+    {
+        $base = $slug === '' || $slug === 'index' ? '' : $slug;
+        if ($n <= 1) {
+            return $api->publicPath($base === '' ? 'index.html' : $base . '.html');
+        }
+        return $api->publicPath(($base === '' ? '' : $base . '/') . 'page/' . $n . '/');
+    }
+
+    /**
+     * Publish /slug/page/2/, /3/ and so on for each page whose Posts list splits into pages, and
+     * remove the ones that are no longer needed. Plain static files; nothing reads /sneeze/.
+     *
+     * @return int files written
+     */
+    private function publishPaginated(PluginApi $api): int
+    {
+        if (!self::extended($api) || !method_exists($api, 'renderBlocks')) {
+            return 0;
+        }
+        $written = [];
+        $this->resetCaches();
+        try {
+            $pages = $api->pagesWithMeta('shows_posts', true);
+        } catch (Throwable) {
+            $pages = [];
+        }
+        foreach ($pages as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id < 1 || ($row['status'] ?? '') !== 'published' || ($row['archived_at'] ?? null) !== null) {
+                continue;
+            }
+            try {
+                $page = $api->page($id);
+                $blocks = is_array($page['blocks'] ?? null) ? $page['blocks'] : [];
+                $list = CmsBlocks::paginatedList($blocks);
+                if ($list === null) {
+                    continue;
+                }
+                $this->dynamicBlockData($api, CmsBlocks::POSTS_LIST, $list, $page);
+                $total = CmsBlocks::pageCount($list, $this->blockItems ?? []);
+                $slug = trim((string) ($page['slug'] ?? ''), '/');
+                $base = $slug === '' || $slug === 'index' ? '' : $slug . '/';
+                for ($n = 2; $n <= $total; $n++) {
+                    $this->pageNum = $n;
+                    $path = $base . 'page/' . $n . '/index.html';
+                    $content = $api->renderBlocks($blocks, ['id' => $id, 'slug' => $slug, 'title' => (string) ($page['title'] ?? ''), 'lang' => (string) ($page['lang'] ?? '')]);
+                    $api->writeSiteFile($path, $api->compileDocument([
+                        'template_id' => (int) ($page['template_id'] ?? 0),
+                        'page' => array_merge($page, ['title' => trim((string) ($page['title'] ?? '') . ' – page ' . $n, ' –')]),
+                        'content' => $content,
+                    ]));
+                    $written[] = $path;
+                }
+            } catch (Throwable $e) {
+                $this->warnings[] = 'Pages for “' . (string) ($row['title'] ?? $id) . '” were not published: ' . $e->getMessage();
+            } finally {
+                $this->pageNum = 1;
+            }
+        }
+        $before = array_map('strval', (array) $api->option('paged_files', []));
+        foreach (array_diff($before, $written) as $stale) {
+            $api->removeSiteFile($stale);
+        }
+        sort($written);
+        if ($written !== $before) {
+            $api->setOption('paged_files', $written);
+        }
+        return count($written);
     }
 
     /** @var list<array<string, mixed>>|null listed posts as block rows, this request */
@@ -1770,7 +1940,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function decorateBody(PluginApi $api, string $html, array $options, array $post = []): array
     {
         $out = CmsContent::render($html, [
-            'anchors' => !empty($options['post_anchors']),
+            'anchors' => !empty($options['post_anchors']) || $this->tocWanted,
             'toc' => (string) ($options['post_toc'] ?? 'off'),
             'toc_label' => (string) ($options['toc_label'] ?? 'Contents'),
             'toc_min' => (int) ($options['toc_min'] ?? 3),

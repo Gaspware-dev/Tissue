@@ -560,6 +560,17 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     ok(str_contains($news, 'cms-latest') && str_contains($news, 'Launch notes') && substr_count($news, 'class="cms-latest__item"') === 2, 'Latest posts block shows the newest two');
     ok(str_contains($news, 'href="/posts/tag/launch.html" rel="tag">launch</a>') && str_contains($news, 'cms-terms__count'), 'Tag list block links tag pages with counts');
     ok(str_contains($news, '<summary>2024 <span class="cms-archive__count">') && str_contains($news, 'Field notes'), 'Archive block groups posts by year');
+    // Tissue 3.0 blocks: a paginated Posts list publishes /list/page/2/, and a post change republishes it.
+    ok(isset($types['tissue-posts-list'], $types['tissue-pagination'], $types['tissue-toc'], $types['tissue-tag-cloud']), 'tissue-* block types exist');
+    $blog = PageRepository::create(['title' => 'Blog', 'slug' => 'blog']);
+    PageRepository::update((int) $blog['id'], ['blocks' => [
+        ['block_type_id' => $types['tissue-posts-list'], 'data' => ['count' => 1, 'paginate' => 'Yes']],
+        ['block_type_id' => $types['tissue-pagination'], 'data' => []],
+    ]]);
+    (new Publisher())->publishPage((int) $blog['id'], null);
+    $blogHtml = (string) file_get_contents("$site/blog.html");
+    ok(str_contains($blogHtml, 'tissue-posts__item') && str_contains($blogHtml, 'tissue-pagination') && str_contains($blogHtml, '/blog/page/2/'), 'paginated Posts list links to its second page');
+    ok(is_file("$site/blog/page/2/index.html") && !str_contains((string) file_get_contents("$site/blog/page/2/index.html"), '/sneeze/'), 'page 2 is published as a plain static file');
     ok(str_contains($news, 'href="/posts.html">All posts</a>'), 'Latest posts links posts.html');
     ok(!str_contains($news, 'object-position'), 'no focal point before one is set');
 
