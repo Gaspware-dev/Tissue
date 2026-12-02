@@ -128,6 +128,82 @@ class CmsScan
     }
 
     /**
+     * The body of a hand-made post as HTML, for adopting it: the article body if the page
+     * marks one, else <article>, <main> or <body>, without scripts, styles, navigation and the
+     * first heading (the title is kept as a field).
+     */
+    public static function bodyHtml(string $html): string
+    {
+        $doc = new DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $doc->loadHTML('<?xml encoding="UTF-8">' . $html, LIBXML_NONET | LIBXML_NOWARNING | LIBXML_NOERROR);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $xpath = new DOMXPath($doc);
+        $root = null;
+        foreach (['//*[@itemprop="articleBody"]', '//*[contains(concat(" ", normalize-space(@class), " "), " post-article__body ")]', '//article', '//main', '//body'] as $query) {
+            $node = ($xpath->query($query) ?: null)?->item(0);
+            if ($node instanceof DOMElement) {
+                $root = $node;
+                break;
+            }
+        }
+        if ($root === null) {
+            return '';
+        }
+        $drop = [];
+        foreach ($xpath->query('.//script | .//style | .//nav | .//header | .//footer | .//form | .//iframe | .//noscript', $root) ?: [] as $node) {
+            $drop[] = $node;
+        }
+        $isBody = $root->getAttribute('itemprop') === 'articleBody' || str_contains(' ' . $root->getAttribute('class') . ' ', ' post-article__body ');
+        if (!$isBody) {
+            $h1 = ($xpath->query('.//h1', $root) ?: null)?->item(0);
+            if ($h1 instanceof DOMNode) {
+                $drop[] = $h1;
+            }
+        }
+        foreach ($drop as $node) {
+            $node->parentNode?->removeChild($node);
+        }
+        $out = '';
+        foreach ($root->childNodes as $child) {
+            $out .= (string) $doc->saveHTML($child);
+        }
+        return trim($out);
+    }
+
+    /**
+     * Sorts the HTML files of posts/ that have no post: hand-made files, and files the CMS
+     * wrote for a post that is gone (leftovers).
+     *
+     * @param list<array<string, mixed>> $items listSiteFiles('posts') rows
+     * @param list<string> $owned base names (no .html) of posts that exist, in the trash too
+     * @param list<string> $written base names the CMS has written at some time
+     * @param list<string> $ignored base names someone chose to keep as they are
+     * @return list<array{name: string, size: int, modified: int, ignored: bool, written: bool}> sorted by name
+     */
+    public static function orphanFiles(array $items, array $owned, array $written, array $ignored): array
+    {
+        $out = [];
+        foreach ($items as $item) {
+            $basename = (string) ($item['name'] ?? '');
+            if (($item['type'] ?? '') !== 'file' || !self::isCandidate($basename, $owned)) {
+                continue;
+            }
+            $name = substr($basename, 0, -5);
+            $out[] = [
+                'name' => $name,
+                'size' => (int) ($item['size'] ?? 0),
+                'modified' => (int) ($item['modified'] ?? 0),
+                'ignored' => in_array($name, $ignored, true),
+                'written' => in_array($name, $written, true),
+            ];
+        }
+        usort($out, static fn (array $a, array $b): int => strcmp($a['name'], $b['name']));
+        return $out;
+    }
+
+    /**
      * An image URL from a file in posts/, made usable from any page: relative paths are
      * resolved against posts/ and turned into public URLs.
      *

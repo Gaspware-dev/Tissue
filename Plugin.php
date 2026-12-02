@@ -17,12 +17,14 @@ require_once __DIR__ . '/src/CmsImport.php';
 require_once __DIR__ . '/src/CmsOutside.php';
 require_once __DIR__ . '/src/CmsPodcast.php';
 require_once __DIR__ . '/src/CmsOutsideTrait.php';
+require_once __DIR__ . '/src/CmsOrphansTrait.php';
 require_once __DIR__ . '/src/CmsPosts.php';
 require_once __DIR__ . '/src/CmsMigrate.php';
 
 class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 {
     use CmsOutsideFeatures;
+    use CmsOrphanFeatures;
 
     /** Option that lists every site file the CMS has written, relative to the site root. */
     private const WRITTEN_PATHS = 'written_paths';
@@ -1267,6 +1269,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             unset($body);
             return $this->deletePost($api, new CmsStore($api), (int) ($query['id'] ?? 0));
         });
+
+        $this->registerOrphans($api);
 
         $api->route('GET', 'posts/trash', function () use ($api): array {
             $store = new CmsStore($api);
@@ -3695,6 +3699,12 @@ HTML;
           <button type="button" class="btn btn--ghost btn--sm" id="cms-export-json">Export JSON</button>
           <button type="button" class="btn btn--ghost btn--sm" id="cms-export-markdown">Export Markdown (zip)</button>
         </div>
+      </details>
+      <details class="cms-io" id="cms-orphans">
+        <summary>Find orphan posts</summary>
+        <p class="muted">Looks in <code>posts/</code> for files that are not posts here, and for posts whose file is missing.</p>
+        <div class="cms-io__row"><button type="button" class="btn btn--primary btn--sm" data-orphans-scan>Scan posts/</button></div>
+        <div data-orphans-list></div>
       </details>
       <div class="cms-calendar" id="cms-calendar" hidden>
         <div class="cms-calendar__bar">
