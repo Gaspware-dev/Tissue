@@ -256,6 +256,21 @@ unlink($zipFile);
 $roundTrip = $call('POST', 'posts/import', ['format' => 'json', 'content' => (string) $export['text']]);
 ok($roundTrip['created'] >= 5, 'the JSON export imports again (as new posts)');
 
+// Sneeze site import: the import.post filter takes posts as drafts, skips duplicate slugs
+if (class_exists('PluginHooks') && defined('PluginHooks::IMPORT_POST')) {
+    $payload = ['title' => 'Imported by Sneeze', 'slug' => 'imported-by-sneeze', 'html' => '<p><img src="uploads/pic.jpg" alt="a"> Hi <img src="https://cdn.example/x.png" alt="b"></p>', 'excerpt' => 'Short', 'date' => '2020-05-06 07:08:09', 'status' => 'publish', 'categories' => ['News'], 'tags' => ['a', 'b'], 'author' => 'Ann', 'source' => 'wordpress', 'source_url' => '', 'user_id' => 1];
+    $first = PluginHooks::filter(PluginHooks::IMPORT_POST, null, $payload);
+    $imported = $postBy('title', 'Imported by Sneeze');
+    ok(is_array($first) && (int) $first['id'] > 0 && $imported !== null && $imported['status'] === 'draft' && $imported['categories'] === ['News'] && $imported['tags'] === ['a', 'b'] && $imported['author_name'] === 'Ann' && $imported['excerpt'] === 'Short', 'import.post stores a draft post with its fields');
+    ok($imported !== null && str_contains($imported['body_html'], 'https://cdn.example/x.png') && str_contains($imported['body_html'], 'uploads/pic.jpg') && $imported['featured_image'] === 'uploads/pic.jpg', 'import.post keeps remote URLs and local media paths');
+    $again = PluginHooks::filter(PluginHooks::IMPORT_POST, null, $payload);
+    ok(is_array($again) && !empty($again['skipped']) && count(array_filter($call('GET', 'posts')['posts'], static fn (array $p): bool => $p['title'] === 'Imported by Sneeze')) === 1, 'import.post skips a duplicate slug and still reports it');
+    $taken = ['id' => 5, 'slug' => 'other'];
+    ok(PluginHooks::filter(PluginHooks::IMPORT_POST, $taken, $payload) === $taken, 'import.post leaves a post another plugin already took');
+} else {
+    echo "skip import.post (host has no such hook)\n";
+}
+
 // Languages: a post in another language links to its translation
 $call('POST', 'posts/publish');
 Languages::save(['default' => 'en', 'items' => [['code' => 'en', 'label' => 'English'], ['code' => 'nb', 'label' => 'Norsk']]]);
