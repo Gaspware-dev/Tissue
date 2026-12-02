@@ -1,7 +1,7 @@
 {
   "id": "cms",
   "name": "CMS",
-  "version": "3.0.0",
+  "version": "3.0.1-rc.1",
   "api": 6,
   "description": "Blog posts as Sneeze pages, with posts.html, tag and category pages, feeds, blocks that list posts, and a remote JSON cache",
   "entry": "Plugin.php",
