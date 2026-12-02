@@ -17,6 +17,18 @@ class CmsPublish
     public const POSTS_PREFIX = 'posts/';
 
     /**
+     * Menu destinations Sneeze's navDestination() should offer: the blog index. Tag, category
+     * and author lists are query strings on it, and the slug is the same in every language,
+     * so there is one entry and no per-language ones.
+     *
+     * @return list<array{id: string, label: string, url: string, auto: bool}>
+     */
+    public static function navDestinations(): array
+    {
+        return [['id' => 'blog', 'label' => 'Blog', 'url' => self::INDEX_PATH, 'auto' => false]];
+    }
+
+    /**
      * File name (without .html) of a post under posts/. Posts published before file names
      * were stored keep their slug, so old links still work.
      *

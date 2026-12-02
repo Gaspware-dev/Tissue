@@ -42,6 +42,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         CmsPosts::register($api, $this->postTemplateId($api));
         $this->registerRoutes($api);
         $this->registerPostKind($api);
+        $this->registerNavDestinations($api);
         $this->registerOutside($api);
 
         $api->filter('compile.blocks', function (mixed $value, array $context) use ($api): mixed {
@@ -251,6 +252,21 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      * Posts are cms.post pages: move old posts over once, name a post's file when it first goes
      * live, and give the canvas (Pro mode) a CMS tab and the dashboard a posts tile and panel.
      */
+    /** Offers the blog index under Settings > Navigation > "Add plugin link" (hosts without it skip this). */
+    private function registerNavDestinations(PluginApi $api): void
+    {
+        if (!method_exists($api, 'navDestination')) {
+            return;
+        }
+        foreach (CmsPublish::navDestinations() as $destination) {
+            try {
+                $api->navDestination($destination);
+            } catch (Throwable) {
+                // A host that rejects it still gets a working blog; only the menu entry is missing.
+            }
+        }
+    }
+
     private function registerPostKind(PluginApi $api): void
     {
         $store = new CmsStore($api);
