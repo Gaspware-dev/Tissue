@@ -434,3 +434,4 @@ button.cms-table__title:hover { text-decoration: underline; }
 :root[data-theme="dark"] .cms-design__note { background: #3d3418; color: #f0dc9a; }
 :root[data-theme="dark"] .cms-revision del { background: #45242a; color: #f4a6a0; }
 :root[data-theme="dark"] .cms-revision ins { background: #1d3a29; color: #8fe0a8; }
+.cms-table tr.is-ignored{opacity:.6}
