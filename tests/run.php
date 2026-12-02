@@ -652,6 +652,25 @@ checkSame(CmsOutside::newsletterForm('bad name!'), '', 'newsletter form rejects 
 checkSame(CmsOutside::plausibleScript('plausible.io', 'not a host'), '', 'Plausible script rejects a bad site');
 check(str_contains(CmsOutside::mentions([['author' => '', 'url' => 'https://a.test/x', 'type' => 'in-reply-to', 'text' => 'Reply', 'at' => '']]), 'a.test</a> replied: Reply'), 'mentions fall back to the host name');
 
+// Orphan files in posts/
+$items = [
+    ['name' => 'a.html', 'type' => 'file', 'size' => 10, 'modified' => 1],
+    ['name' => 'index.html', 'type' => 'file', 'size' => 10, 'modified' => 1],
+    ['name' => 'owned.html', 'type' => 'file', 'size' => 10, 'modified' => 1],
+    ['name' => 'old.html', 'type' => 'file', 'size' => 10, 'modified' => 1],
+    ['name' => 'pic.jpg', 'type' => 'file', 'size' => 10, 'modified' => 1],
+    ['name' => 'img', 'type' => 'dir', 'size' => null, 'modified' => 1],
+    ['name' => '.hidden.html', 'type' => 'file', 'size' => 10, 'modified' => 1],
+];
+$orph = CmsScan::orphanFiles($items, ['owned'], ['old'], ['a']);
+checkSame(array_column($orph, 'name'), ['a', 'old'], 'orphan files: skips index, owned names, non-html and dot files');
+checkSame([$orph[0]['ignored'], $orph[0]['written'], $orph[1]['ignored'], $orph[1]['written']], [true, false, false, true], 'orphan files: ignored and written flags');
+$page = '<html><head><title>T</title></head><body><nav>Menu</nav><article><h1>T</h1><p>One</p><script>x()</script><p>Two</p></article></body></html>';
+checkSame(CmsScan::bodyHtml($page), '<p>One</p><p>Two</p>', 'adopt body: article without heading, scripts');
+$cms = '<html><body><article class="post-article"><header><h1>T</h1></header><div class="prose post-article__body" itemprop="articleBody"><h1>Keep</h1><p>Body</p></div></article></body></html>';
+checkSame(CmsScan::bodyHtml($cms), '<h1>Keep</h1><p>Body</p>', 'adopt body: a CMS post keeps only its body');
+checkSame(CmsScan::bodyHtml('<p>bare</p>'), '<p>bare</p>', 'adopt body: bare fragment');
+
 require __DIR__ . '/blocks.php';
 
 if ($failures > 0) {

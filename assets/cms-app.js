@@ -813,6 +813,11 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
+  call('me').catch(() => ({}))
+    .then((info) => import(new URL(`cms-orphans.js?v=${encodeURIComponent(info?.build || Date.now())}`, import.meta.url).href))
+    .then((module) => module.default({ root, call, note, loadPosts }))
+    .catch(() => {});
+
   // ------------------------------------------------- duplicate, templates, snippets, calendar
   let snippets = [];
   const duplicatePost = async (id) => {

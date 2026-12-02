@@ -747,6 +747,37 @@ ok(is_file("$site/posts/field-notes.html") && is_file("$site/posts/plain-page-20
 $audit = Database::pdo()->query("SELECT action FROM audit_log WHERE action LIKE 'cms.%'")->fetchAll(PDO::FETCH_COLUMN);
 ok(in_array('cms.publish', $audit, true) && in_array('cms.uninstall', $audit, true) && in_array('cms.migrated', $audit, true), 'actions are in the audit log');
 
+// Orphans: files in posts/ with no post, and posts whose file is gone
+$orphans = $call('GET', 'posts/orphans');
+$byName = array_column($orphans['files'], null, 'name');
+ok(array_intersect(['field-notes', 'gone-post', 'hidden', 'plain-page-2023-02-03'], array_keys($byName)) === ['field-notes', 'gone-post', 'hidden', 'plain-page-2023-02-03'] && !isset($byName['index']) && !isset($byName['hello-world-2024-03-01-1000']), 'orphans list files without a post');
+ok($byName['gone-post']['kind'] === 'leftover' && $byName['field-notes']['kind'] === 'file', 'orphans tell CMS leftovers from hand-made files');
+ok($byName['field-notes']['title'] === 'Field notes' && $orphans['missing'] === [], 'orphan rows carry the title; no post misses its file');
+$call('POST', 'posts/orphans', ['action' => 'ignore', 'files' => ['hidden', 'nope']]);
+$orphans = $call('GET', 'posts/orphans');
+ok(array_column($orphans['files'], 'ignored', 'name')['hidden'] === true, 'ignore keeps the file listed but marked');
+$call('POST', 'posts/orphans', ['action' => 'unignore', 'files' => ['hidden']]);
+$bad = $call('POST', 'posts/orphans', ['action' => 'delete', 'files' => ['../config', 'index', 'hello-world-2024-03-01-1000']]);
+ok(isset($bad['error']) && is_file("$site/posts/hello-world-2024-03-01-1000.html"), 'delete refuses names that are not orphans');
+$adopted = $call('POST', 'posts/orphans', ['action' => 'adopt', 'files' => ['field-notes']]);
+ok(($adopted['done'] ?? 0) === 1 && ($adopted['errors'] ?? ['x']) === [], 'adopt makes a post: ' . json_encode($adopted['errors'] ?? $adopted));
+$field = null;
+foreach ($allPosts() as $row) { if ($row['title'] === 'Field notes') { $field = $row; } }
+ok($field !== null && $field['file'] === 'field-notes' && $field['status'] === 'published' && $field['author_name'] === 'Kari' && $field['tags'] === ['travel'], 'adopted post keeps title, author, tags and file name');
+ok(str_contains((string) file_get_contents("$site/posts/field-notes.html"), 'BlogPosting') && str_contains((string) file_get_contents("$site/posts/field-notes.html"), 'Body'), 'adopted file is now the post page, same address');
+ok(!isset(array_column($call('GET', 'posts/orphans')['files'], null, 'name')['field-notes']), 'adopted file is no longer an orphan');
+$del = $call('POST', 'posts/orphans', ['action' => 'delete', 'files' => ['gone-post']]);
+ok(($del['done'] ?? 0) === 1 && !is_file("$site/posts/gone-post.html"), 'delete removes the file');
+// A post whose file is gone
+$helloId = 0;
+foreach ($allPosts() as $row) { if ($row['title'] === 'Hello Renamed') { $helloId = (int) $row['id']; } }
+unlink("$site/posts/hello-world-2024-03-01-1000.html");
+$orphans = $call('GET', 'posts/orphans');
+ok(array_column($orphans['missing'], 'title') === ['Hello Renamed'], 'a live post without its file is reported');
+$fix = $call('POST', 'posts/orphans', ['action' => 'rebuild', 'ids' => [$helloId]]);
+ok(is_file("$site/posts/hello-world-2024-03-01-1000.html") && $fix['report']['missing'] === [], 'rebuild writes the missing file again');
+$call('POST', 'posts/publish');
+
 if (getenv('KEEP_SITE')) {
     echo "site: $site\n";
 }

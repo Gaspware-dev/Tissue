@@ -494,3 +494,4 @@ button.cms-table__title:hover { text-decoration: underline; }
   outline: 2px solid var(--color-brand-red, #b3382c);
   outline-offset: 2px;
 }
+.cms-table tr.is-ignored{opacity:.6}
