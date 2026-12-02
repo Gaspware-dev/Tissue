@@ -34,6 +34,12 @@ function checkSame(mixed $actual, mixed $expected, string $message): void
     check($actual === $expected, $message . ' (got ' . var_export($actual, true) . ')');
 }
 
+$nav = CmsPublish::navDestinations();
+checkSame(count($nav), 1, 'one nav destination');
+checkSame($nav[0]['id'], 'blog', 'nav destination id');
+checkSame($nav[0]['url'], 'posts.html', 'nav destination url is the blog index');
+checkSame($nav[0]['auto'], false, 'nav destination is not added to the automatic menu');
+
 $markdown = new CmsMarkdown();
 $sync = new CmsSync();
 $publish = new CmsPublish();
