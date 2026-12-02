@@ -56,7 +56,7 @@ $api->saveTemplate(['name' => 'My post layout', 'slug' => 'post', 'html' => CmsP
 
 (new CmsPlugin())->boot($api);
 $c = $api->contributions();
-ok(count($c['workspaces']) === 1 && $c['workspaces'][0]['section'] === 'content', 'workspace in content section');
+ok(count($c['workspaces']) === 2 && $c['workspaces'][0]['section'] === 'content' && $c['workspaces'][1]['id'] === 'cms-settings' && !empty($c['workspaces'][1]['admin']), 'CMS workspace in content, admin CMS Settings workspace');
 ok(count($c['write_panels']) === 1 && count($c['side_tabs']) === 1 && $c['side_tabs'][0]['id'] === 'post', 'binding is a write panel, post settings a side tab');
 ok(count($c['page_kinds']) === 1 && $c['page_kinds'][0]['id'] === 'cms.post' && $c['page_kinds'][0]['prefix'] === 'posts/' && $c['page_kinds'][0]['editor']['simple'] === 'workspace:cms#post-{id}', 'posts are a page kind');
 ok(count($c['dashboard_panels']) === 1, 'dashboard panel');
@@ -300,6 +300,13 @@ $call('POST', 'posts/publish');
 // Outside world: share links, comments, webmentions, podcast, Plausible, social image, announcements
 $api->setOption('design', ['post_share' => true, 'share_services' => 'mastodon,bluesky,email', 'post_comments' => true, 'post_mentions' => true, 'podcast_enabled' => true, 'podcast_title' => 'The Show', 'podcast_author' => 'Ada', 'plausible' => true, 'post_newsletter' => true]);
 $api->setOption('buttondown_username', 'news-letter');
+$api->setOption('plausible_site', 'example.org');
+$saved = $call('POST', 'settings', ['values' => ['mastodon_instance' => 'mastodon.example', 'plausible_key' => 'secret-key', 'bluesky_handle' => 'me.example'], 'clear' => []]);
+ok($api->secret('plausible_key') === 'secret-key' && $api->option('mastodon_instance') === 'mastodon.example', 'CMS Settings saves text and encrypted secrets');
+ok(!str_contains(json_encode($saved), 'secret-key') && json_encode($call('GET', 'settings')) !== '' && in_array('mastodon.example', $api->httpHosts(), true), 'CMS Settings never returns secrets; host setting opens http()');
+$call('POST', 'settings', ['values' => ['plausible_key' => ''], 'clear' => ['plausible_key']]);
+ok($api->secret('plausible_key') === null, 'CMS Settings removes a saved key');
+$call('POST', 'settings', ['values' => ['mastodon_instance' => '', 'bluesky_handle' => '']]);
 $api->setOption('plausible_site', 'example.org');
 $ep = $call('POST', 'posts', ['title' => 'Episode one', 'status' => 'published', 'published_at' => '2024-08-01 09:00:00', 'audio_url' => 'uploads/ep1.mp3', 'audio_duration' => '42', 'episode' => 1, 'tags' => 'audio', 'body_html' => '<p>Listen up.</p>']);
 $epId = (int) $ep['post']['id'];

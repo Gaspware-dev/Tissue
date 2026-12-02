@@ -26,58 +26,18 @@
   "settings": [
     {
       "key": "mastodon_instance",
-      "label": "Mastodon server (for announcing posts), such as mastodon.social",
+      "label": "Mastodon server (set under CMS Settings)",
       "type": "text"
-    },
-    {
-      "key": "mastodon_token",
-      "label": "Mastodon access token (needs the write:statuses scope)",
-      "type": "secret"
     },
     {
       "key": "bluesky_pds",
-      "label": "Bluesky server, usually bsky.social",
+      "label": "Bluesky server (set under CMS Settings)",
       "type": "text"
-    },
-    {
-      "key": "bluesky_handle",
-      "label": "Bluesky handle",
-      "type": "text"
-    },
-    {
-      "key": "bluesky_password",
-      "label": "Bluesky app password",
-      "type": "secret"
-    },
-    {
-      "key": "buttondown_username",
-      "label": "Buttondown newsletter name (for the sign-up form)",
-      "type": "text"
-    },
-    {
-      "key": "buttondown_key",
-      "label": "Buttondown API key (for email drafts)",
-      "type": "secret"
-    },
-    {
-      "key": "webmention_token",
-      "label": "webmention.io API token",
-      "type": "secret"
     },
     {
       "key": "plausible_host",
-      "label": "Plausible server, plausible.io unless self-hosted",
+      "label": "Plausible server (set under CMS Settings)",
       "type": "text"
-    },
-    {
-      "key": "plausible_site",
-      "label": "Plausible site name, if not this site's host name",
-      "type": "text"
-    },
-    {
-      "key": "plausible_key",
-      "label": "Plausible stats API key (for the numbers in the studio)",
-      "type": "secret"
     }
   ]
 }
