@@ -328,21 +328,6 @@ class CmsStore
         return self::blockSlug($slug) === 'cms-list';
     }
 
-    /** @param list<string> $existingSlugs */
-    public static function blockTypePresent(array $existingSlugs, string $wanted): bool
-    {
-        $wantedKey = self::blockSlug($wanted);
-        if ($wantedKey === '') {
-            return false;
-        }
-        foreach ($existingSlugs as $slug) {
-            if ($slug === $wanted || self::blockSlug($slug) === $wantedKey) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public static function slugify(string $slug, string $title): string
     {
         $slug = trim($slug);

@@ -12,6 +12,7 @@ require_once __DIR__ . '/src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/src/CmsScan.php';
 require_once __DIR__ . '/src/CmsTissueBlocks.php';
 require_once __DIR__ . '/src/CmsTissueBlockDefs.php';
+require_once __DIR__ . '/src/CmsBlockTypes.php';
 require_once __DIR__ . '/src/CmsBlocks.php';
 require_once __DIR__ . '/src/CmsContent.php';
 require_once __DIR__ . '/src/CmsImport.php';
@@ -39,7 +40,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $store = new CmsStore($api);
         $store->ensureBuiltin();
         $this->ensureTemplate($api);
-        $this->ensureBlockTypes($api);
+        $this->registerBlockTypes($api);
         CmsPosts::register($api, $this->postTemplateId($api));
         $this->registerRoutes($api);
         $this->registerPostKind($api);
@@ -185,14 +186,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         } catch (Throwable) {
             // Another plugin owns it. Publishing still works; the CMS just cannot keep pages out.
         }
-
-        $api->filter('block.data', function (mixed $value, array $context) use ($api): mixed {
-            $kind = CmsBlocks::kind((string) ($context['block']['slug'] ?? ''));
-            if ($kind === null || !is_array($value)) {
-                return $value;
-            }
-            return $this->dynamicBlockData($api, $kind, $value, is_array($context['page'] ?? null) ? $context['page'] : []);
-        });
 
         $api->filter('head.tags', function (mixed $value, array $context) use ($api): mixed {
             if (!is_array($value)) {
@@ -1069,7 +1062,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     {
         (new CmsStore($api))->ensureBuiltin();
         $this->ensureTemplate($api);
-        $this->ensureBlockTypes($api);
+        $this->registerBlockTypes($api);
     }
 
     /**
@@ -1103,7 +1096,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      */
     private function ownedPaths(PluginApi $api): array
     {
-        $paths = $this->writtenPaths($api);
+        // outputs() lists the files declared with declareOutput() and the generated pages Sneeze wrote.
+        $paths = [...$this->writtenPaths($api), ...$api->outputs()];
         foreach ($this->cmsFileNames($api) as $name) {
             $paths[] = 'posts/' . $name . '.html';
         }
@@ -3702,21 +3696,27 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         return null;
     }
 
-    private function ensureBlockTypes(PluginApi $api): void
+    /**
+     * Ship the CMS block types in code (API 7). Types saved by earlier versions are adopted in
+     * place first, so pages that use them keep their blocks. Sneeze fills each one from the render
+     * callback at publish time; the dynamic ones get their post data there.
+     */
+    private function registerBlockTypes(PluginApi $api): void
     {
-        $existing = [];
-        foreach ($api->blockTypes() as $type) {
-            if (is_array($type) && ($type['slug'] ?? '') !== '') {
-                $existing[] = (string) $type['slug'];
+        $defs = $this->blockTypeDefs();
+        if ($api->option('block_types_api7') !== true) {
+            try {
+                CmsBlockTypes::adopt($defs);
+                $api->setOption('block_types_api7', true);
+            } catch (Throwable $e) {
+                $api->log('error', 'Block types from an earlier version were not adopted: ' . $e->getMessage());
             }
         }
-        foreach ($this->blockTypeDefs() as $def) {
-            $slug = (string) $def['slug'];
-            if (CmsStore::blockTypePresent($existing, $slug)) {
-                continue;
-            }
-            $api->saveBlockType($def);
-            $existing[] = $slug;
+        foreach ($defs as $def) {
+            $kind = CmsBlocks::kind((string) $def['slug']);
+            $api->registerBlockType(CmsBlockTypes::spec($def, $kind === null ? null : function (array $data, array $context) use ($api, $kind): array {
+                return $this->dynamicBlockData($api, $kind, $data, is_array($context['page'] ?? null) ? $context['page'] : []);
+            }));
         }
     }
 
