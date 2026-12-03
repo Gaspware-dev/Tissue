@@ -477,6 +477,9 @@ ok(str_contains($listing, 'data-cms-search hidden') && str_contains($listing, 'd
 $call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'draft', 'body_markdown' => 'Two', 'tags' => 'Launch, Ærlig', 'categories' => 'News']);
 $call('POST', 'posts/publish');
 $redirectHtml = (string) @file_get_contents("$site/posts/second-post-2024-04-02-1405.html"); ok(str_contains($redirectHtml, 'posts.html'), 'an unpublished post file redirects to posts.html: ' . substr($redirectHtml, 0, 300) . json_encode($api->redirects('cms')));
+$ruleRows = array_values(array_filter(Redirects::effective(), fn (array $r): bool => $r['source'] === 'rule' && $r['from_path'] === '/posts/second-post-2024-04-02-1405'));
+ok(count($ruleRows) === 1 && $ruleRows[0]['to_url'] === '/posts.html' && (int) $ruleRows[0]['status'] === 302, 'a retired post address redirects through redirects.rules, not a stored row');
+ok(count(array_filter(Redirects::all(), fn (array $r): bool => $r['from_path'] === '/posts/second-post-2024-04-02-1405')) === 0, 'no redirect row is stored for it');
 ok(!is_file("$site/posts/tag/aerlig.html") && !is_file("$site/posts/tag/aerlig.xml"), 'an empty tag page (generatedPages) and its feed are removed');
 ok(is_file("$site/posts/tag/launch.html") && substr_count((string) file_get_contents("$site/posts/tag/launch.xml"), '<item>') === 1, 'other tag pages stay');
 ok(!str_contains((string) file_get_contents("$site/sitemap.xml"), 'aerlig'), 'sitemap drops the empty tag');
@@ -667,6 +670,10 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     (new Publisher())->publishPage($helloId, null);
     $helloHtml = (string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html");
     if (getenv('DUMP_BLOCKS')) { fwrite(STDERR, "=====POST=====\n" . $helloHtml . "\n"); }
+    // Tags and categories are also Sneeze taxonomies, so templates can print {{page.terms.tag}}.
+    $tagTerms = $api->taxonomy('tag')->termsFor($helloId);
+    ok(array_column($tagTerms, 'name') === ['launch'], 'a post\'s tags are mirrored into the tag taxonomy: ' . json_encode($tagTerms));
+    ok(in_array($listedId, $api->taxonomy('tag')->pagesFor('launch'), true) && array_column($api->taxonomy('category')->termsFor($listedId), 'name') === ['Releases'], 'a listed page\'s tags and category are terms too');
     // Block types saved by 3.0.0 (plain rows, "tissue-*" slugs) become code-shipped types in place.
     $pdo = Database::pdo();
     $before = $pdo->query("SELECT id, slug FROM block_types WHERE slug LIKE 'cms-%'")->fetchAll(PDO::FETCH_KEY_PAIR);

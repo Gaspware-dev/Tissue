@@ -345,9 +345,12 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'link' => '',
 ], 'index item fields');
 
-$json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
-check(str_contains($json, '\u003c'), 'json-ld escapes tags');
-check(!str_contains($json, '<'), 'json-ld has no raw less-than');
+$ldData = CmsPublish::postJsonLdData($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
+checkSame($ldData['title'], 'A & B', 'json-ld input: title');
+checkSame($ldData['author']['name'], 'Ada', 'json-ld input: author');
+$json = CmsPublish::jsonLdText(['@type' => 'BlogPosting', 'headline' => 'A <b> B'], ['tags' => ['launch', 'news']]);
+check(str_contains($json, '\u003c') && !str_contains($json, '<'), 'json-ld text has no raw less-than');
+check(str_contains($json, '"keywords":"launch, news"'), 'json-ld text carries the tags as keywords');
 
 $second = [
     'title' => 'Two',
