@@ -1275,6 +1275,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function postsUseMedia(PluginApi $api, string $path): bool
     {
         $path = ltrim($path, '/');
+        if ($path === '') {
+            return false;
+        }
         foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
             $haystack = (string) ($post['featured_image'] ?? '') . ' ' . (string) ($post['og_image'] ?? '') . ' ' . (string) ($post['body_html'] ?? '');
             if (str_contains($haystack, $path)) {
