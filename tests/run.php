@@ -16,6 +16,7 @@ require_once __DIR__ . '/../src/CmsContent.php';
 require_once __DIR__ . '/../src/CmsOutside.php';
 require_once __DIR__ . '/../src/CmsPodcast.php';
 require_once __DIR__ . '/../src/CmsPreflight.php';
+require_once __DIR__ . '/../src/CmsBlockTypes.php';
 
 $failures = 0;
 
@@ -94,10 +95,6 @@ checkSame(CmsStore::slugify('', '!!!'), 'post', 'empty slug fallback');
 checkSame(CmsStore::stringList('a, b, a'), ['a', 'b'], 'comma list unique');
 checkSame(CmsStore::blockSlug('cms_entry'), 'cms-entry', 'host stores cms_entry with a hyphen');
 checkSame(CmsStore::blockSlug('cms_list'), 'cms-list', 'host stores cms_list with a hyphen');
-check(CmsStore::blockTypePresent(['cms-entry', 'hero'], 'cms_entry'), 'existing cms-entry blocks a second create');
-check(CmsStore::blockTypePresent(['cms_entry'], 'cms_entry'), 'existing cms_entry blocks a second create');
-check(CmsStore::blockTypePresent(['cms-list'], 'cms_list'), 'existing cms-list blocks a second create');
-check(!CmsStore::blockTypePresent(['hero', 'html'], 'cms_list'), 'a missing list type is still created');
 check(CmsStore::isListSlug('cms_list') && CmsStore::isListSlug('cms-list'), 'both list slugs are the list block');
 
 $mapped = CmsSync::mapPayload([
@@ -348,9 +345,12 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'link' => '',
 ], 'index item fields');
 
-$json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
-check(str_contains($json, '\u003c'), 'json-ld escapes tags');
-check(!str_contains($json, '<'), 'json-ld has no raw less-than');
+$ldData = CmsPublish::postJsonLdData($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
+checkSame($ldData['title'], 'A & B', 'json-ld input: title');
+checkSame($ldData['author']['name'], 'Ada', 'json-ld input: author');
+$json = CmsPublish::jsonLdText(['@type' => 'BlogPosting', 'headline' => 'A <b> B'], ['tags' => ['launch', 'news']]);
+check(str_contains($json, '\u003c') && !str_contains($json, '<'), 'json-ld text has no raw less-than');
+check(str_contains($json, '"keywords":"launch, news"'), 'json-ld text carries the tags as keywords');
 
 $second = [
     'title' => 'Two',

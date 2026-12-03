@@ -920,56 +920,37 @@ CSS;
     }
 
     /**
+     * The JSON-LD node of a post: BlogPosting input for PluginApi::jsonLd().
+     *
      * @param array<string, mixed> $post
+     * @return array<string, mixed>
      */
-    public static function postJsonLd(array $post, string $canonical, string $image, string $siteTitle): string
+    public static function postJsonLdData(array $post, string $canonical, string $image, string $siteTitle): array
     {
         $description = trim((string) ($post['seo_description'] ?? ''));
         if ($description === '') {
             $description = trim((string) ($post['excerpt'] ?? ''));
         }
         $author = trim((string) ($post['author_name'] ?? ''));
-        if ($author === '') {
-            $author = $siteTitle;
-        }
-        $data = [
-            '@context' => 'https://schema.org',
-            '@type' => 'BlogPosting',
-            'headline' => (string) ($post['title'] ?? ''),
+        return [
+            'title' => (string) ($post['title'] ?? ''),
             'description' => $description,
-            'datePublished' => $post['published_at'] ?? $post['created_at'] ?? null,
-            'dateModified' => $post['updated_at'] ?? $post['published_at'] ?? null,
-            'mainEntityOfPage' => [
-                '@type' => 'WebPage',
-                '@id' => $canonical,
-            ],
-            'author' => [
-                '@type' => 'Person',
-                'name' => $author,
-            ],
+            'published' => (string) ($post['published_at'] ?? $post['created_at'] ?? ''),
+            'modified' => (string) ($post['updated_at'] ?? $post['published_at'] ?? ''),
+            'url' => $canonical,
+            'author' => ['name' => $author !== '' ? $author : $siteTitle, 'url' => trim((string) ($post['author_url'] ?? ''))],
+            'image' => $image,
         ];
-        $authorUrl = trim((string) ($post['author_url'] ?? ''));
-        if ($authorUrl !== '') {
-            $data['author']['url'] = $authorUrl;
-        }
-        if ($image !== '') {
-            $data['image'] = [$image];
-        }
-        $tags = is_array($post['tags'] ?? null) ? $post['tags'] : [];
-        if ($tags !== []) {
-            $data['keywords'] = implode(', ', array_map('strval', $tags));
-        }
-        return self::json($data);
     }
 
-    public static function collectionJsonLd(string $name, string $url): string
+    /** A JSON-LD node as the text of a script element: no raw "<", so it cannot close the tag. */
+    public static function jsonLdText(array $node, array $post = []): string
     {
-        return self::json([
-            '@context' => 'https://schema.org',
-            '@type' => 'CollectionPage',
-            'name' => $name,
-            'url' => $url,
-        ]);
+        $tags = is_array($post['tags'] ?? null) ? $post['tags'] : [];
+        if ($tags !== [] && ($node['@type'] ?? '') === 'BlogPosting') {
+            $node['keywords'] = implode(', ', array_map('strval', $tags));
+        }
+        return self::json($node);
     }
 
     /**

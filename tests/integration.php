@@ -477,6 +477,9 @@ ok(str_contains($listing, 'data-cms-search hidden') && str_contains($listing, 'd
 $call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'draft', 'body_markdown' => 'Two', 'tags' => 'Launch, Ærlig', 'categories' => 'News']);
 $call('POST', 'posts/publish');
 $redirectHtml = (string) @file_get_contents("$site/posts/second-post-2024-04-02-1405.html"); ok(str_contains($redirectHtml, 'posts.html'), 'an unpublished post file redirects to posts.html: ' . substr($redirectHtml, 0, 300) . json_encode($api->redirects('cms')));
+$ruleRows = array_values(array_filter(Redirects::effective(), fn (array $r): bool => $r['source'] === 'rule' && $r['from_path'] === '/posts/second-post-2024-04-02-1405'));
+ok(count($ruleRows) === 1 && $ruleRows[0]['to_url'] === '/posts.html' && (int) $ruleRows[0]['status'] === 302, 'a retired post address redirects through redirects.rules, not a stored row');
+ok(count(array_filter(Redirects::all(), fn (array $r): bool => $r['from_path'] === '/posts/second-post-2024-04-02-1405')) === 0, 'no redirect row is stored for it');
 ok(!is_file("$site/posts/tag/aerlig.html") && !is_file("$site/posts/tag/aerlig.xml"), 'an empty tag page (generatedPages) and its feed are removed');
 ok(is_file("$site/posts/tag/launch.html") && substr_count((string) file_get_contents("$site/posts/tag/launch.xml"), '<item>') === 1, 'other tag pages stay');
 ok(!str_contains((string) file_get_contents("$site/sitemap.xml"), 'aerlig'), 'sitemap drops the empty tag');
@@ -535,7 +538,7 @@ ok(($again['post']['body_editor'] ?? '') === ($quillPost['body_editor'] ?? null)
 $call('DELETE', 'posts', [], ['id' => (string) $quillPost['id']]);
 ok(count($allPosts()) === 5, 'Quill test post removed');
 $build = (new ReflectionMethod(CmsPlugin::class, 'build'))->invoke(new CmsPlugin());
-ok(preg_match('/^\d+\.\d+\.\d+-\d+$/', $build) === 1, 'studio script build id: ' . $build);
+ok(preg_match('/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?-\d+$/', $build) === 1, 'studio script build id: ' . $build);
 
 // The additions to Plugin API 5: page fields, dynamic blocks, rebuildPages, renderFeed, head.tags,
 // the posts/ prefix, audit details, and media focal points. Older API 5 hosts skip this part.
@@ -567,7 +570,7 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
 
     // Dynamic blocks on an ordinary page.
     $types = [];
-    foreach ($api->blockTypes() as $t) { $types[CmsStore::blockSlug((string) $t['slug'])] = (int) $t['id']; }
+    foreach ($api->blockTypes() as $t) { $types[(string) preg_replace('/^cms-(tissue-)/', '$1', CmsStore::blockSlug((string) $t['slug']))] = (int) $t['id']; }
     ok(isset($types['cms-latest-posts'], $types['cms-tag-list'], $types['cms-archive']), 'Latest posts, Tag list and Post archive block types exist');
     $home = PageRepository::create(['title' => 'News', 'slug' => 'news']);
     $homeId = (int) $home['id'];
@@ -608,6 +611,90 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     foreach ($allPosts() as $row) { if ((int) $row['id'] === $freshId) { $fresh = CmsPublish::postPath($row); } }
     $freshHtml = (string) file_get_contents("$site/$fresh");
     ok(str_contains($freshHtml, 'object-position:30% 70%') && str_contains($freshHtml, 'media="(max-width: 640px)"'), 'post page image has the focal point and the small crop');
+
+    // Every block the CMS ships, on one page and on a post page.
+    $types = [];
+    foreach ($api->blockTypes() as $t) { $types[(string) preg_replace('/^cms-(tissue-)/', '$1', CmsStore::blockSlug((string) $t['slug']))] = (int) $t['id']; }
+    $row = fn (string $slug, array $data = []): array => ['block_type_id' => $types[$slug], 'data' => $data];
+    $all = PageRepository::create(['title' => 'All blocks', 'slug' => 'all-blocks']);
+    PageRepository::update((int) $all['id'], ['blocks' => [
+        $row('tissue-posts-list', ['heading' => 'Everything', 'count' => 3, 'show_author' => 'Yes', 'empty_text' => 'Nothing']),
+        $row('tissue-latest-posts', ['heading' => 'Newest', 'count' => 2]),
+        $row('tissue-categories', ['heading' => 'Cats', 'counts' => 'Yes']),
+        $row('tissue-terms', ['heading' => 'Labels', 'kind' => 'Tags', 'counts' => 'Yes']),
+        $row('tissue-tag-cloud', ['heading' => 'Cloud', 'kind' => 'Tags', 'counts' => 'Yes']),
+        $row('tissue-archives', ['heading' => 'Months', 'group' => 'Month', 'list_posts' => 'Yes']),
+        $row('tissue-archive-title', ['title_kind' => 'Archive title', 'level' => 'h2', 'kind' => 'Tag', 'term' => 'launch', 'fallback' => 'Fallback title']),
+        $row('tissue-toc', ['label' => 'On this page']),
+        $row('tissue-post-field', ['field' => 'Title']),
+        $row('tissue-post-nav', []),
+        $row('cms-latest-posts', ['heading' => 'Old latest', 'limit' => 1]),
+        $row('cms-tag-list', ['heading' => 'Old tags', 'kind' => 'Tags']),
+        $row('cms-archive', ['heading' => 'Old archive', 'group' => 'Year']),
+        $row('cms-entry', ['title' => 'Entry title', 'excerpt' => 'Entry <b>excerpt</b>', 'body' => '<p>Entry body</p>', 'url' => 'https://example.com/e']),
+        $row('cms-list', ['heading' => 'List heading']),
+    ]]);
+    (new Publisher())->publishPage((int) $all['id'], null);
+    $allHtml = (string) file_get_contents("$site/all-blocks.html");
+    if (getenv('DUMP_BLOCKS')) { fwrite(STDERR, $allHtml . "\n"); }
+    ok(!str_contains($allHtml, '{{') && !str_contains($allHtml, '/sneeze/'), 'blocks leave no template tags or studio URLs in the published page');
+    ok(substr_count($allHtml, '<article class="tissue-posts__item">') === 3 && str_contains($allHtml, '<h2>Everything</h2>') && str_contains($allHtml, 'tissue-posts__author'), 'Posts list: count, heading and authors');
+    ok(str_contains($allHtml, 'tissue-latest__list') && substr_count($allHtml, '<li><a href="/posts/') >= 2, 'Latest posts (compact) lists posts');
+    ok(str_contains($allHtml, '<h2>Cats</h2>') && str_contains($allHtml, 'href="/posts/category/releases.html"'), 'Categories list links category pages');
+    ok(str_contains($allHtml, '<h2>Labels</h2>') && str_contains($allHtml, 'href="/posts/tag/launch.html">launch</a> <span class="tissue-terms__count">2</span>'), 'Terms list links tags with counts');
+    ok(str_contains($allHtml, 'tissue-cloud-5') && str_contains($allHtml, 'tissue-cloud__count'), 'Tag cloud weights tags');
+    ok(str_contains($allHtml, 'December 2026 <span class="tissue-archives__count">') && str_contains($allHtml, 'Field notes'), 'Archives group by month with posts');
+    ok(str_contains($allHtml, '<h2>Tag: launch</h2>'), 'Archive title names the tag');
+    ok(str_contains($allHtml, 'class="cms-latest__item"') && str_contains($allHtml, 'cms-terms__list') && str_contains($allHtml, 'cms-archive__group'), 'the three older CMS blocks still render');
+    ok(str_contains($allHtml, '<h2>Entry title</h2>') && str_contains($allHtml, '<p class="lede">Entry <b>excerpt</b></p>') && str_contains($allHtml, '<div class="prose"><p>Entry body</p></div>'), 'CMS entry prints its text area and rich text raw');
+    ok(str_contains($allHtml, '<h2>List heading</h2>'), 'CMS list renders without a source');
+    // Blocks that read the post around them, placed on a post page.
+    $helloPost = $postBy('file', 'hello-world-2024-03-01-1000');
+    $helloId = (int) $helloPost['id'];
+    $helloPage = PageRepository::get($helloId, true);
+    $keepBlocks = array_map(fn (array $b): array => ['block_type_id' => (int) $b['block_type_id'], 'data' => ($b['data']['body'] ?? null) === '<h1>Hi</h1>' ? ['body' => '<h2>Intro</h2><p>Text</p><h3>Details</h3><p>More</p>'] : $b['data']], $helloPage['blocks']);
+    PageRepository::update($helloId, ['blocks' => [
+        $row('tissue-toc', ['label' => 'On this page', 'min' => 1]),
+        ...$keepBlocks,
+        $row('tissue-post-field', ['field' => 'Title', 'heading_level' => 'h2']),
+        $row('tissue-post-field', ['field' => 'Date']),
+        $row('tissue-post-field', ['field' => 'Excerpt']),
+        $row('tissue-post-field', ['field' => 'Author name']),
+        $row('tissue-post-field', ['field' => 'Featured image']),
+        $row('tissue-post-field', ['field' => 'Categories']),
+        $row('tissue-post-field', ['field' => 'Tags']),
+        $row('tissue-post-field', ['field' => 'Time to read']),
+        $row('tissue-post-field', ['field' => 'Read more link']),
+        $row('tissue-post-nav', ['older_label' => 'Before', 'newer_label' => 'After']),
+    ]]);
+    (new Publisher())->publishPage($helloId, null);
+    $helloHtml = (string) file_get_contents("$site/posts/hello-world-2024-03-01-1000.html");
+    if (getenv('DUMP_BLOCKS')) { fwrite(STDERR, "=====POST=====\n" . $helloHtml . "\n"); }
+    // Tags and categories are also Sneeze taxonomies, so templates can print {{page.terms.tag}}.
+    $tagTerms = $api->taxonomy('tag')->termsFor($helloId);
+    ok(array_column($tagTerms, 'name') === ['launch'], 'a post\'s tags are mirrored into the tag taxonomy: ' . json_encode($tagTerms));
+    ok(in_array($listedId, $api->taxonomy('tag')->pagesFor('launch'), true) && array_column($api->taxonomy('category')->termsFor($listedId), 'name') === ['Releases'], 'a listed page\'s tags and category are terms too');
+    // Block types saved by 3.0.0 (plain rows, "tissue-*" slugs) become code-shipped types in place.
+    $pdo = Database::pdo();
+    $before = $pdo->query("SELECT id, slug FROM block_types WHERE slug LIKE 'cms-%'")->fetchAll(PDO::FETCH_KEY_PAIR);
+    $tocId = (int) array_search('cms-tissue-toc', $before, true);
+    $pdo->exec("UPDATE block_types SET is_system = 0, slug = REPLACE(slug, 'cms-tissue-', 'tissue-') WHERE slug LIKE 'cms-tissue-%'");
+    $pdo->exec("UPDATE block_types SET is_system = 0 WHERE slug IN ('cms-latest-posts', 'cms-list', 'cms-entry', 'cms-post-body')");
+    $api->setOption('block_types_api7', false);
+    $migrate = new CmsPlugin();
+    (new ReflectionMethod($migrate, 'registerBlockTypes'))->invoke($migrate, $api);
+    $after = $pdo->query("SELECT id, slug, is_system FROM block_types WHERE slug LIKE 'cms-%'")->fetchAll();
+    $bySlug = array_column($after, null, 'slug');
+    ok($tocId > 0 && (int) ($bySlug['cms-tissue-toc']['id'] ?? 0) === $tocId && !isset($bySlug['tissue-toc']), 'an old tissue-* block type keeps its id and takes the cms- slug');
+    ok((int) $bySlug['cms-tissue-toc']['is_system'] === 2 && (int) $bySlug['cms-latest-posts']['is_system'] === 2 && (int) $bySlug['cms-entry']['is_system'] === 2 && (int) $bySlug['cms-post-body']['is_system'] === 2, 'adopted block types are managed by the plugin');
+    ok(count($pdo->query("SELECT slug FROM block_types WHERE slug LIKE 'cms-tissue-%'")->fetchAll()) === 11 && count($after) === count($before), 'the migration adds no second copy of any block type');
+    (new Publisher())->publishPage((int) $all['id'], null);
+    ok(str_contains((string) file_get_contents("$site/all-blocks.html"), '<h2>Tag: launch</h2>'), 'a page that used an old block type still renders it');
+    ok(str_contains($helloHtml, '<p class="tissue-toc__title">On this page</p>') && str_contains($helloHtml, 'href="#intro">Intro</a>') && str_contains($helloHtml, 'href="#details">Details</a>') && str_contains($helloHtml, 'id="intro"'), 'Table of contents lists the headings and the headings get anchors');
+    ok(str_contains($helloHtml, 'tissue-field__title') && str_contains($helloHtml, 'tissue-field__date') && str_contains($helloHtml, 'tissue-field__terms') && str_contains($helloHtml, 'tissue-field__time') && str_contains($helloHtml, 'tissue-field__more'), 'Post field shows the title, date, tags, reading time and read-more link');
+    ok(str_contains($helloHtml, '<span>Before</span> Plain page') && str_contains($helloHtml, '<span>After</span> Field notes'), 'Previous / next post uses its labels and the neighbouring posts');
+    $helloImage = (string) ($helloPost['featured_image'] ?? '');
+    ok($helloImage === '' || substr_count($helloHtml, '<picture>') >= 2, 'Post field shows the featured image');
     ok(str_contains($freshHtml, 'alt="Big test image"') && str_contains($freshHtml, 'property="article:author" content="Rune"'), 'post page has the library alt text and article meta');
     $json = json_decode((string) file_get_contents("$site/posts/index.json"), true);
     $first = $json['posts'][0] ?? [];
@@ -645,7 +732,7 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     echo "skip extended Plugin API 5 checks (host has no page fields)\n";
     // Without block.data the dynamic blocks are filled through compile.blocks.
     $types = [];
-    foreach ($api->blockTypes() as $t) { $types[CmsStore::blockSlug((string) $t['slug'])] = (int) $t['id']; }
+    foreach ($api->blockTypes() as $t) { $types[(string) preg_replace('/^cms-(tissue-)/', '$1', CmsStore::blockSlug((string) $t['slug']))] = (int) $t['id']; }
     $news = PageRepository::create(['title' => 'News', 'slug' => 'news']);
     PageRepository::update((int) $news['id'], ['blocks' => [['block_type_id' => $types['cms-latest-posts'], 'data' => ['heading' => 'Latest', 'limit' => 2]]]]);
     (new Publisher())->publishPage((int) $news['id'], null);

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /**
  * Dynamic blocks any Sneeze page can use: Latest posts, Tag list, and Archive. Their data is
- * filled in at compile time (the block.data hook, or compile.blocks on hosts without it), so
+ * filled in at compile time (the render callback of registerBlockType()), so
  * a page that uses one shows the posts as they were at its last publish.
  */
 final class CmsBlocks
@@ -34,7 +34,12 @@ final class CmsBlocks
     /** Block slugs, compared the way CmsStore::blockSlug normalises them. */
     public static function kind(string $slug): ?string
     {
-        return match (CmsStore::blockSlug($slug)) {
+        $slug = CmsStore::blockSlug($slug);
+        // Sneeze stores code-shipped types as "cms-<slug>": cms-tissue-toc is tissue-toc.
+        if (str_starts_with($slug, 'cms-tissue-')) {
+            $slug = substr($slug, 4);
+        }
+        return match ($slug) {
             'cms-latest-posts' => self::LATEST,
             'cms-tag-list' => self::TAGS,
             'cms-archive' => self::ARCHIVE,
@@ -188,7 +193,7 @@ final class CmsBlocks
         return date('F Y', $stamp);
     }
 
-    /** @return list<array<string, mixed>> block types for ensureBlockTypes */
+    /** @return list<array<string, mixed>> block types for registerBlockTypes */
     public static function definitions(): array
     {
         return [
