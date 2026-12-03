@@ -15,6 +15,7 @@ require_once __DIR__ . '/../src/CmsBlocks.php';
 require_once __DIR__ . '/../src/CmsContent.php';
 require_once __DIR__ . '/../src/CmsOutside.php';
 require_once __DIR__ . '/../src/CmsPodcast.php';
+require_once __DIR__ . '/../src/CmsPreflight.php';
 
 $failures = 0;
 
@@ -676,6 +677,26 @@ checkSame(CmsScan::bodyHtml($page), '<p>One</p><p>Two</p>', 'adopt body: article
 $cms = '<html><body><article class="post-article"><header><h1>T</h1></header><div class="prose post-article__body" itemprop="articleBody"><h1>Keep</h1><p>Body</p></div></article></body></html>';
 checkSame(CmsScan::bodyHtml($cms), '<h1>Keep</h1><p>Body</p>', 'adopt body: a CMS post keeps only its body');
 checkSame(CmsScan::bodyHtml('<p>bare</p>'), '<p>bare</p>', 'adopt body: bare fragment');
+
+// Preflight and privacy hooks
+$docs = CmsPreflight::appendDocuments([['title' => 'A', 'slug' => 'a', 'html' => '<p>a</p>']], [
+    ['title' => 'Posts', 'slug' => 'posts', 'html' => '<p>x</p>'],
+    ['title' => 'Empty', 'slug' => 'empty', 'html' => ' '],
+]);
+checkSame(array_column($docs, 'slug'), ['a', 'posts'], 'preflight documents: appended, empty skipped');
+checkSame(CmsPreflight::appendDocuments(null, [['title' => 'x', 'slug' => 'x', 'html' => 'x']]), null, 'preflight documents: non-list value untouched');
+checkSame(CmsPreflight::slugOfPath('posts/tag/a.html'), 'posts/tag/a', 'preflight documents: slug of a path');
+$found = CmsPreflight::findings([['title' => 'Hi', 'slug' => 'hi', 'excerpt' => ''], ['title' => 'Ok', 'slug' => 'ok', 'excerpt' => 'Summary']], false);
+checkSame(array_column($found, 'slug'), ['posts/hi', 'posts'], 'preflight findings: missing excerpt and feed');
+checkSame($found[0]['group'], 'seo', 'preflight findings: group');
+checkSame(CmsPreflight::findings([['title' => 'Ok', 'slug' => 'ok', 'excerpt' => 'S']], true), [], 'preflight findings: clean site');
+checkSame(CmsPreflight::findings([], false), [], 'preflight findings: no posts, no feed finding');
+checkSame(count(CmsPreflight::appendFindings([], [['group' => 'nope', 'title' => 't', 'slug' => 's', 'detail' => 'd']])), 0, 'preflight findings: unknown group dropped');
+$d = CmsPreflight::disclosures(['plausible' => true, 'post_comments' => true], ['author_name' => 'Ann', 'author_url' => 'https://a.test']);
+checkSame(array_column($d, 'category'), ['statistics', 'form', 'other'], 'privacy disclosures: plausible, comments, author');
+checkSame($d[2]['label'], 'Author name and link', 'privacy disclosures: author label');
+checkSame(array_column(CmsPreflight::disclosures(['plausible' => false, 'post_comments' => true], null), 'label'), [], 'privacy disclosures: comments only on post pages');
+checkSame(CmsPreflight::appendDisclosures('x', $d), 'x', 'privacy disclosures: non-list value untouched');
 
 require __DIR__ . '/blocks.php';
 

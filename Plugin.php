@@ -20,6 +20,7 @@ require_once __DIR__ . '/src/CmsPodcast.php';
 require_once __DIR__ . '/src/CmsOutsideTrait.php';
 require_once __DIR__ . '/src/CmsOrphansTrait.php';
 require_once __DIR__ . '/src/CmsPosts.php';
+require_once __DIR__ . '/src/CmsPreflight.php';
 require_once __DIR__ . '/src/CmsMigrate.php';
 
 class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
@@ -44,6 +45,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->registerPostKind($api);
         $this->registerNavDestinations($api);
         $this->registerOutside($api);
+        $this->registerPreflight($api);
 
         $api->filter('compile.blocks', function (mixed $value, array $context) use ($api): mixed {
             unset($context);
@@ -2787,6 +2789,87 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
     /** @var array<string, mixed>|null An unsaved post the post form previews. */
     private ?array $previewPost = null;
+
+    /**
+     * Sneeze's page-ready and privacy hooks. Core checks real pages only, so the generated
+     * blog index and tag/category pages are handed over here. Sneeze builds without these
+     * filters never call them, so nothing else changes; a failure here never blocks a publish.
+     */
+    private function registerPreflight(PluginApi $api): void
+    {
+        // Only runs on Publish all: the index and term pages are rebuilt from the published posts.
+        // Post pages are real Sneeze pages, so core already checks them.
+        $this->guardedFilter($api, 'preflight.documents', function (mixed $value) use ($api): mixed {
+            return CmsPreflight::appendDocuments($value, $this->preflightDocuments($api));
+        });
+        $this->guardedFilter($api, 'preflight.findings', function (mixed $value) use ($api): mixed {
+            $posts = $this->publishedPosts((new CmsStore($api))->posts());
+            return CmsPreflight::appendFindings($value, CmsPreflight::findings($posts, in_array('feed.xml', $this->writtenPaths($api), true)));
+        });
+        $this->guardedFilter($api, 'privacy.disclosures', function (mixed $value, array $context) use ($api): mixed {
+            $page = is_array($context['page'] ?? null) ? $context['page'] : [];
+            $post = null;
+            if ((int) ($page['id'] ?? 0) > 0) {
+                $found = (new CmsStore($api))->pages()->find((int) $page['id']);
+                $post = is_array($found) ? $found : null;
+            }
+            return CmsPreflight::appendDisclosures($value, CmsPreflight::disclosures($this->design($api), $post, $this->hostSetting($api, 'plausible_host') ?: 'plausible.io'));
+        });
+    }
+
+    private function guardedFilter(PluginApi $api, string $hook, callable $listener): void
+    {
+        try {
+            $api->filter($hook, function (mixed $value, array $context = []) use ($listener): mixed {
+                try {
+                    return $listener($value, $context);
+                } catch (\Throwable) {
+                    return $value;
+                }
+            });
+        } catch (\Throwable) {
+            // This Sneeze does not know the hook.
+        }
+    }
+
+    /**
+     * The generated pages core cannot see: the blog index and one page per tag and category.
+     *
+     * @return list<array{title: string, slug: string, html: string}>
+     */
+    private function preflightDocuments(PluginApi $api): array
+    {
+        $template = $this->templateBySlug($api, 'posts');
+        $markup = is_array($template) ? (string) ($template['html'] ?? '') : '';
+        $templateId = is_array($template) ? (int) ($template['id'] ?? 0) : 0;
+        if ($templateId <= 0) {
+            return [];
+        }
+        $listed = $this->listedPosts($api);
+        $withSection = fn (array $items): string => CmsPublish::usesContentSlot($markup) ? CmsPublish::indexSection($this->withHrefs($api, $items)) : '';
+        $docs = [];
+        if (!$this->hostPageOwns($api, 'posts')) {
+            $page = $this->indexPage($api);
+            $docs[] = ['title' => (string) $page['title'], 'slug' => CmsPreflight::slugOfPath(CmsPublish::INDEX_PATH), 'html' => $api->compileDocument([
+                'template_id' => $templateId,
+                'page' => $page,
+                'content' => $withSection(CmsPublish::pinnedFirst($listed)),
+            ])];
+        }
+        if ($this->design($api)['taxonomy_pages']) {
+            foreach (CmsPublish::termKinds($this->design($api)) as $kind) {
+                foreach (CmsPublish::terms($listed, $kind) as $name) {
+                    $page = $this->termPage($api, $kind, $name);
+                    $docs[] = ['title' => (string) $page['title'], 'slug' => CmsPreflight::slugOfPath(CmsPublish::termPath($kind, $name)), 'html' => $api->compileDocument([
+                        'template_id' => $templateId,
+                        'page' => $page,
+                        'content' => $withSection(CmsPublish::pinnedFirst(CmsPublish::withTerm($listed, $kind, $name))),
+                    ])];
+                }
+            }
+        }
+        return $docs;
+    }
 
     /**
      * Write every published post to posts/{file}.html, then posts/index.json, posts.html,
