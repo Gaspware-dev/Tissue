@@ -679,13 +679,7 @@ checkSame(CmsScan::bodyHtml($cms), '<h1>Keep</h1><p>Body</p>', 'adopt body: a CM
 checkSame(CmsScan::bodyHtml('<p>bare</p>'), '<p>bare</p>', 'adopt body: bare fragment');
 
 // Preflight and privacy hooks
-$docs = CmsPreflight::appendDocuments([['title' => 'A', 'slug' => 'a', 'html' => '<p>a</p>']], [
-    ['title' => 'Posts', 'slug' => 'posts', 'html' => '<p>x</p>'],
-    ['title' => 'Empty', 'slug' => 'empty', 'html' => ' '],
-]);
-checkSame(array_column($docs, 'slug'), ['a', 'posts'], 'preflight documents: appended, empty skipped');
-checkSame(CmsPreflight::appendDocuments(null, [['title' => 'x', 'slug' => 'x', 'html' => 'x']]), null, 'preflight documents: non-list value untouched');
-checkSame(CmsPreflight::slugOfPath('posts/tag/a.html'), 'posts/tag/a', 'preflight documents: slug of a path');
+checkSame(CmsPreflight::slugOfPath('posts/tag/a.html'), 'posts/tag/a', 'generated pages: slug of a path');
 $found = CmsPreflight::findings([['title' => 'Hi', 'slug' => 'hi', 'excerpt' => ''], ['title' => 'Ok', 'slug' => 'ok', 'excerpt' => 'Summary']], false);
 checkSame(array_column($found, 'slug'), ['posts/hi', 'posts'], 'preflight findings: missing excerpt and feed');
 checkSame($found[0]['group'], 'seo', 'preflight findings: group');
@@ -706,3 +700,13 @@ if ($failures > 0) {
 }
 
 echo "all passed\n";
+
+// Plugin API 7
+$manifest = json_decode((string) file_get_contents(__DIR__ . '/../plugin.json'), true);
+checkSame($manifest['api'] ?? null, 7, 'plugin.json declares API 7');
+$source = (string) file_get_contents(__DIR__ . '/../Plugin.php');
+check(str_contains($source, '$api->generatedPages('), 'blog index and term pages come from generatedPages()');
+foreach (['method_exists(', "'preflight.documents'"] as $needle) {
+    check(!str_contains($source, $needle), 'no ' . $needle . ' workaround in Plugin.php');
+}
+check(!str_contains((string) file_get_contents(__DIR__ . '/../assets/cms-app.js'), 'window.confirm'), 'studio confirmations use sneeze.studio.confirm');
