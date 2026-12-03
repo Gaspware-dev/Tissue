@@ -1,6 +1,6 @@
 # CMS reference
 
-A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 6 (manifest `"api": 6`, see [Plugin-API-v6](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-v6)) and talks to the host only through `PluginApi`. Since 3.0 every post is a real Sneeze page of the plugin's own kind, `cms.post`.
+A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 7 (manifest `"api": 6`, see [Plugin-API-v6](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-v6)) and talks to the host only through `PluginApi`. Since 3.0 every post is a real Sneeze page of the plugin's own kind, `cms.post`.
 
 ## Install
 
@@ -8,7 +8,7 @@ Zip this directory so `plugin.json` sits at the archive root, then upload that z
 
 You can also copy this directory to `sneeze/data/plugins/cms` and enable it there. The copy lives under `data/plugins`, so Update Sneeze leaves it in place.
 
-The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 6. It has no Composer dependencies. Version 2.2.1 is the last one for API 5 hosts, and 1.3 the last one for API 1 hosts.
+The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 7 (Sneeze 2.1.0). It has no Composer dependencies. Version 3.0.0 is the last one for API 6 hosts, 2.2.1 for API 5, and 1.3 the last one for API 1 hosts.
 
 ### Upgrading from 2.x
 
@@ -168,7 +168,7 @@ Everything here is optional and off by default. Accounts and keys are set on the
 
 Each post is a Sneeze page, so Sneeze writes `posts/{file}.html` when it publishes the page. Publish posts republishes every live post page, takes drafts and scheduled posts off the site, then writes `posts/index.json`, `posts.html`, the `posts/index.html` redirect, `feed.xml`, and the tag and category pages and feeds, and rewrites `sitemap.xml`. Publishing the whole site or a single post page does the same.
 
-The plugin does not own `sitemap.xml`. Sneeze lists the post pages itself; the plugin adds `posts.html` and the tag and category pages through the `sitemap.urls` filter and removes draft and scheduled post pages, so every sitemap Sneeze writes keeps the posts and leaves unpublished ones out.
+The plugin does not own `sitemap.xml`. Sneeze lists the post pages itself; `posts.html` and the tag and category pages come from `generatedPages()` (Sneeze adds them to the sitemap, search, llms.txt, Publish all and deploys, and deletes them when they are no longer listed), the plugin adds hand-made files in `posts/` through the `sitemap.urls` filter and removes draft and scheduled post pages, so every sitemap Sneeze writes keeps the posts and leaves unpublished ones out.
 
 Drafts and scheduled posts stay out of the built-in cache and out of the static files. When a post is deleted, set back to draft, or rescheduled, the next publish replaces its file with a small redirect to `posts.html`, so old links and bookmarks still land somewhere. A tag or category with no posts left gets the same redirect, and its feed is removed. The CMS keeps a list of every file it has written (the `written_paths` option), and only ever turns those into redirects.
 
@@ -176,7 +176,7 @@ Post pages are in Sneeze’s own site search (`search-index.json`) and in `llms.
 
 `feed.xml` and the tag and category feeds are RSS rendered by Sneeze (`renderFeed()`), so other plugins can add entries through `feed.entries` (feed id `cms`, or `cms:posts/tag/{tag}.xml`).
 
-Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving, trashing, restoring and deleting posts, bulk actions, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
+Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html` and the tag pages (generated pages), the JSON, the feeds and the redirects (declared with `declareOutput()`), and every file in `posts/` (the `deploy.files` filter). Replacing an image in the media library republishes the posts that show it. Publishing, saving, trashing, restoring and deleting posts, bulk actions, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
 
 ## Remote sources
 

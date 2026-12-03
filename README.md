@@ -48,10 +48,10 @@ Tissue 3.0 turns every post into a real Sneeze page, so you get Sneeze's version
 
 ## Requirements
 
-- Sneeze **2.0.0** with **Plugin API 6**
+- Sneeze **2.1.0** with **Plugin API 7**
 - PHP 8.2 or newer, no Composer dependencies
 
-Older hosts: 2.2.1 is the last release for API 5, 1.3 for API 1.
+Older hosts: 3.0.0 is the last release for API 6, 2.2.1 for API 5, 1.3 for API 1.
 
 ## Install
 

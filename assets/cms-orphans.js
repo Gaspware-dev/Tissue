@@ -1,7 +1,7 @@
 // Files in posts/ with no post, and posts whose file is gone. Loaded by cms-app.js.
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-export default function wireOrphans({ root, call, note, loadPosts }) {
+export default function wireOrphans({ root, call, note, loadPosts, confirm }) {
   const box = root.querySelector('#cms-orphans');
   if (!box || box.dataset.booted === '1') return;
   box.dataset.booted = '1';
@@ -42,7 +42,7 @@ export default function wireOrphans({ root, call, note, loadPosts }) {
   };
 
   const run = async (action, files) => {
-    if (action === 'delete' && !window.confirm(`Delete ${files.length === 1 ? files[0] + '.html' : files.length + ' files'} from posts/? A backup is kept.`)) return;
+    if (action === 'delete' && !(await confirm(`Delete ${files.length === 1 ? files[0] + '.html' : files.length + ' files'} from posts/? A backup is kept.`, 'Delete'))) return;
     try {
       const data = await call('posts/orphans', { method: 'POST', body: JSON.stringify({ action, files }) });
       report = data.report || report;

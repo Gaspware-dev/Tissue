@@ -1,4 +1,10 @@
+let studioBridge = null;
+
+/** Sneeze's own confirmation dialog (API 7). */
+const askConfirm = (message, confirmLabel) => studioBridge.studio.confirm(message, confirmLabel ? { confirmLabel } : {});
+
 export default async function boot(sneeze) {
+  studioBridge = sneeze;
   const editors = studioEditors(sneeze);
   const workspace = document.getElementById('cms-workspace');
   if (workspace && workspace.dataset.booted !== '1') {
@@ -533,7 +539,7 @@ function wireWorkspace(sneeze, root, editors) {
       return;
     }
     const ids = [...selected];
-    if (action === 'purge' && !window.confirm(`Delete ${ids.length === 1 ? 'this post' : `these ${ids.length} posts`} for good? This cannot be undone.`)) return;
+    if (action === 'purge' && !(await askConfirm(`Delete ${ids.length === 1 ? 'this post' : `these ${ids.length} posts`} for good? This cannot be undone.`, 'Delete'))) return;
     try {
       const data = await call('posts/bulk', { method: 'POST', body: JSON.stringify({ ids, action, value }) });
       selected.clear();
@@ -583,7 +589,7 @@ function wireWorkspace(sneeze, root, editors) {
         await loadPosts();
         note(`Restored “${data.post?.title || ''}” as a draft`);
       } else if (purge) {
-        if (!window.confirm('Delete this post for good? This cannot be undone.')) return;
+        if (!(await askConfirm('Delete this post for good? This cannot be undone.', 'Delete'))) return;
         await call(`posts/trash?id=${encodeURIComponent(purge.dataset.purge)}`, { method: 'DELETE' });
         await loadTrash();
         await loadPosts();
@@ -611,7 +617,7 @@ function wireWorkspace(sneeze, root, editors) {
   };
 
   $('#cms-empty-trash')?.addEventListener('click', async () => {
-    if (!window.confirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`)) return;
+    if (!(await askConfirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`, 'Delete all'))) return;
     try {
       await call('posts/trash?all=1', { method: 'DELETE' });
       await loadTrash();
@@ -661,7 +667,7 @@ function wireWorkspace(sneeze, root, editors) {
     const id = Number($('#cms-post-id').value || 0);
     if (!id) return;
     const again = !!(current?.announced && current.announced[service]);
-    if (again && !window.confirm(`This post was already announced on ${current.announced[service]}. Post it again?`)) return;
+    if (again && !(await askConfirm(`This post was already announced on ${current.announced[service]}. Post it again?`, 'Post again'))) return;
     try {
       const data = await call('posts/announce', { method: 'POST', body: JSON.stringify({ id, services: [service], again }) });
       const result = data.results[service] || {};
@@ -815,7 +821,7 @@ function wireWorkspace(sneeze, root, editors) {
 
   call('me').catch(() => ({}))
     .then((info) => import(new URL(`cms-orphans.js?v=${encodeURIComponent(info?.build || Date.now())}`, import.meta.url).href))
-    .then((module) => module.default({ root, call, note, loadPosts }))
+    .then((module) => module.default({ root, call, note, loadPosts, confirm: askConfirm }))
     .catch(() => {});
 
   // ------------------------------------------------- duplicate, templates, snippets, calendar
@@ -1695,7 +1701,7 @@ function wireWorkspace(sneeze, root, editors) {
   $('#cms-source-delete')?.addEventListener('click', async () => {
     const id = $('#cms-source-id').value;
     if (!id) return;
-    if (!window.confirm('Delete this source?')) return;
+    if (!(await askConfirm('Delete this source?', 'Delete'))) return;
     try {
       await call(`sources?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
       $('#cms-source-form').reset();
@@ -2329,7 +2335,7 @@ function wireDesign(root, call, note, editors) {
   });
   root.querySelector('#cms-design-reset').addEventListener('click', async () => {
     const label = kind === 'post' ? 'Post page' : 'post list';
-    if (!window.confirm(`Replace the ${label} template with the default? Your code changes to it are lost.`)) return;
+    if (!(await askConfirm(`Replace the ${label} template with the default? Your code changes to it are lost.`, 'Replace'))) return;
     try {
       const data = await call('design/template', { method: 'POST', body: JSON.stringify({ kind, reset: true }) });
       const keepOptions = dirty.options ? { ...options } : null;

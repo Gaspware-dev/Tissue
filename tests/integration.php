@@ -477,7 +477,7 @@ ok(str_contains($listing, 'data-cms-search hidden') && str_contains($listing, 'd
 $call('POST', 'posts', ['id' => $secondId, 'title' => 'Second Post', 'status' => 'draft', 'body_markdown' => 'Two', 'tags' => 'Launch, Ærlig', 'categories' => 'News']);
 $call('POST', 'posts/publish');
 $redirectHtml = (string) @file_get_contents("$site/posts/second-post-2024-04-02-1405.html"); ok(str_contains($redirectHtml, 'posts.html'), 'an unpublished post file redirects to posts.html: ' . substr($redirectHtml, 0, 300) . json_encode($api->redirects('cms')));
-ok(str_contains((string) file_get_contents("$site/posts/tag/aerlig.html"), 'url=/posts.html') && !is_file("$site/posts/tag/aerlig.xml"), 'an empty tag page redirects and its feed is removed');
+ok(!is_file("$site/posts/tag/aerlig.html") && !is_file("$site/posts/tag/aerlig.xml"), 'an empty tag page (generatedPages) and its feed are removed');
 ok(is_file("$site/posts/tag/launch.html") && substr_count((string) file_get_contents("$site/posts/tag/launch.xml"), '<item>') === 1, 'other tag pages stay');
 ok(!str_contains((string) file_get_contents("$site/sitemap.xml"), 'aerlig'), 'sitemap drops the empty tag');
 $found = $call('GET', 'posts/files')['files'];

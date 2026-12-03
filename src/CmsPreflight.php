@@ -3,35 +3,13 @@
 declare(strict_types=1);
 
 /**
- * Pure helpers for Sneeze's "page ready" and privacy hooks (preflight.documents,
- * preflight.findings, privacy.disclosures). Plugin.php gathers the data; this class shapes it.
+ * Pure helpers for Sneeze's "page ready" and privacy hooks (preflight.findings,
+ * privacy.disclosures) and for generated page slugs. Plugin.php gathers the data; this class shapes it.
  */
 final class CmsPreflight
 {
     public const FINDING_GROUPS = ['links', 'alt', 'a11y', 'seo', 'privacy'];
     public const DISCLOSURE_CATEGORIES = ['necessary', 'preferences', 'statistics', 'marketing', 'embed', 'form', 'other'];
-
-    /**
-     * Append a generated document, `{title, slug, html}`, to a preflight.documents value.
-     * Empty HTML is skipped. A value that is not a list is returned untouched.
-     *
-     * @param mixed $value
-     * @param list<array{title: string, slug: string, html: string}> $documents
-     * @return mixed
-     */
-    public static function appendDocuments(mixed $value, array $documents): mixed
-    {
-        if (!is_array($value)) {
-            return $value;
-        }
-        foreach ($documents as $doc) {
-            if (trim($doc['html']) === '') {
-                continue;
-            }
-            $value[] = ['title' => $doc['title'], 'slug' => $doc['slug'], 'html' => $doc['html']];
-        }
-        return $value;
-    }
 
     /** Slug of a generated file path: "posts.html" becomes "posts", "posts/tag/a.html" "posts/tag/a". */
     public static function slugOfPath(string $path): string
