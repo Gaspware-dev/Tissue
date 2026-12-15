@@ -703,7 +703,7 @@ echo "all passed\n";
 
 // Plugin API 7
 $manifest = json_decode((string) file_get_contents(__DIR__ . '/../plugin.json'), true);
-checkSame($manifest['api'] ?? null, 7, 'plugin.json declares API 7');
+checkSame($manifest['api'] ?? null, 9, 'plugin.json declares API 9');
 $source = (string) file_get_contents(__DIR__ . '/../Plugin.php');
 check(str_contains($source, '$api->generatedPages('), 'blog index and term pages come from generatedPages()');
 foreach (['method_exists(', "'preflight.documents'"] as $needle) {

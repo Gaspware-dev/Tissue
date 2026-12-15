@@ -132,7 +132,8 @@ $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, Filesy
 $leaks = [];
 foreach ($it as $file) {
     if (!preg_match('/\.(html|json|xml)$/', (string) $file)) continue;
-    $text = (string) file_get_contents((string) $file);
+    // Sneeze core's speculation rules only exclude /sneeze/ from prefetching; they depend on nothing.
+    $text = (string) preg_replace('#<script type="speculationrules">.*?</script>#s', '', (string) file_get_contents((string) $file));
     if (str_contains($text, '/sneeze/') || str_contains($text, 'api/media') || str_contains($text, 'plugin-assets') || str_contains($text, 'api/plugin')) {
         $leaks[] = substr((string) $file, strlen($site));
     }
@@ -160,12 +161,12 @@ $richId = (int) $rich['post']['id'];
 ok($rich['post']['post_type'] === 'link' && $rich['post']['link_url'] === 'https://example.org/read', 'link post keeps its type and address');
 $call('POST', 'posts/publish');
 $richFile = (string) $postBy('id', $richId)['file'];
-$richHtml = (string) @file_get_contents("$site/posts/$richFile.html");
+$richHtml = (string) preg_replace('#<script type="speculationrules">.*?</script>#s', '', (string) @file_get_contents("$site/posts/$richFile.html"));
 ok(str_contains($richHtml, 'id="alpha-part"') && str_contains($richHtml, 'cms-anchor') && str_contains($richHtml, 'cms-callout-warning') && str_contains($richHtml, 'href="#fn-1"'), 'published post has anchors, a callout and a footnote');
 ok(!str_contains($richHtml, 'class="cms-toc"'), 'no table of contents while the option is off');
 $call('POST', 'design/options', ['options' => ['post_toc' => 'auto', 'post_progress' => true]]);
 $call('POST', 'posts/publish');
-$richHtml = (string) @file_get_contents("$site/posts/$richFile.html");
+$richHtml = (string) preg_replace('#<script type="speculationrules">.*?</script>#s', '', (string) @file_get_contents("$site/posts/$richFile.html"));
 ok(str_contains($richHtml, 'class="cms-toc"') && str_contains($richHtml, 'href="#beta-part"') && str_contains($richHtml, 'cms-progress-bar'), 'table of contents and progress bar when the options are on');
 ok(!preg_match('#sneeze/|plugin-assets|api/plugin#', $richHtml), 'rich post file does not reference the studio');
 $api->setOption('design', null);
@@ -240,11 +241,11 @@ $wpPost = $postBy('title', 'WP Post');
 ok($wp['created'] === 1 && $wpPost !== null && $wpPost['categories'] === ['News'] && str_contains($wpPost['body_html'], '<p>Second one.</p>') && $wpPost['author_name'] === 'wpuser', 'WordPress export imports posts, not pages');
 ok(is_file("$site/2021/03/wp-post.html") || is_file("$site/2021/03/wp-post/index.html"), 'the WordPress address redirects');
 $export = $call('GET', 'posts/export', [], ['format' => 'json']);
-$exported = json_decode((string) $export['text'], true);
+$exported = json_decode((string) $export->bytes, true);
 ok(count($exported['posts']) >= 5 && in_array('WP Post', array_column($exported['posts'], 'title'), true), 'JSON export lists the posts');
 $zipExport = $call('GET', 'posts/export', [], ['format' => 'markdown']);
 $zipFile = tempnam(sys_get_temp_dir(), 'z');
-file_put_contents($zipFile, base64_decode((string) $zipExport['base64']));
+copy((string) $zipExport->path, $zipFile);
 $zip = new ZipArchive();
 $zip->open($zipFile);
 $mdName = null;
@@ -253,7 +254,7 @@ $mdText = $mdName !== null ? (string) $zip->getFromName($mdName) : '';
 ok(str_starts_with($mdText, "---\n") && str_contains($mdText, 'title: "WP Post"') && str_contains($mdText, 'Second one.'), 'Markdown export has front matter and Markdown text');
 $zip->close();
 unlink($zipFile);
-$roundTrip = $call('POST', 'posts/import', ['format' => 'json', 'content' => (string) $export['text']]);
+$roundTrip = $call('POST', 'posts/import', ['format' => 'json', 'content' => (string) $export->bytes]);
 ok($roundTrip['created'] >= 5, 'the JSON export imports again (as new posts)');
 
 // Sneeze site import: the import.post filter takes posts as drafts, skips duplicate slugs
@@ -351,7 +352,7 @@ if (function_exists('imagettftext') && class_exists('ImageComposer')) {
 $api->setOption('design', ['post_comments' => false]);
 $call('POST', 'posts/publish');
 ok(!is_file("$site/podcast.xml"), 'the podcast feed goes away when it is turned off');
-$noForm = (string) @file_get_contents("$site/posts/$epFile.html");
+$noForm = (string) preg_replace('#<script type="speculationrules">.*?</script>#s', '', (string) @file_get_contents("$site/posts/$epFile.html"));
 ok(!preg_match('#sneeze/|plugin-assets|api/plugin|api/forms#', $noForm), 'with comments off the post references nothing in the studio');
 $call('DELETE', 'posts', [], ['id' => (string) $epId]);
 $call('DELETE', 'posts/trash', [], ['id' => (string) $epId]);
@@ -635,7 +636,7 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
         $row('cms-list', ['heading' => 'List heading']),
     ]]);
     (new Publisher())->publishPage((int) $all['id'], null);
-    $allHtml = (string) file_get_contents("$site/all-blocks.html");
+    $allHtml = (string) preg_replace('#<script type="speculationrules">.*?</script>#s', '', (string) file_get_contents("$site/all-blocks.html"));
     if (getenv('DUMP_BLOCKS')) { fwrite(STDERR, $allHtml . "\n"); }
     ok(!str_contains($allHtml, '{{') && !str_contains($allHtml, '/sneeze/'), 'blocks leave no template tags or studio URLs in the published page');
     ok(substr_count($allHtml, '<article class="tissue-posts__item">') === 3 && str_contains($allHtml, '<h2>Everything</h2>') && str_contains($allHtml, 'tissue-posts__author'), 'Posts list: count, heading and authors');
@@ -831,7 +832,8 @@ $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, Filesy
 $leaks = [];
 foreach ($it as $file) {
     if (!preg_match('/\.(html|json|xml)$/', (string) $file)) continue;
-    $text = (string) file_get_contents((string) $file);
+    // Sneeze core's speculation rules only exclude /sneeze/ from prefetching; they depend on nothing.
+    $text = (string) preg_replace('#<script type="speculationrules">.*?</script>#s', '', (string) file_get_contents((string) $file));
     if (str_contains($text, '/sneeze/') || str_contains($text, 'api/media') || str_contains($text, 'plugin-assets') || str_contains($text, 'api/plugin')) {
         $leaks[] = substr((string) $file, strlen($site));
     }

@@ -1,6 +1,6 @@
 # CMS reference
 
-A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 7 (manifest `"api": 6`, see [Plugin-API-v6](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-v6)) and talks to the host only through `PluginApi`. Since 3.0 every post is a real Sneeze page of the plugin's own kind, `cms.post`.
+A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 9 (manifest `"api": 9`, see [PLUGIN-API.md](https://github.com/Gaspware-dev/sneeze/blob/work/docs/PLUGIN-API.md)) and talks to the host only through `PluginApi`. Since 3.0 every post is a real Sneeze page of the plugin's own kind, `cms.post`.
 
 ## Install
 
@@ -8,7 +8,7 @@ Zip this directory so `plugin.json` sits at the archive root, then upload that z
 
 You can also copy this directory to `sneeze/data/plugins/cms` and enable it there. The copy lives under `data/plugins`, so Update Sneeze leaves it in place.
 
-The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 7 (Sneeze 2.1.0). It has no Composer dependencies. Version 3.0.0 is the last one for API 6 hosts, 2.2.1 for API 5, and 1.3 the last one for API 1 hosts.
+The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 9 (Sneeze `work` branch, 2.1.5 or newer). It has no Composer dependencies. Version 3.0.0 is the last one for API 6 hosts, 2.2.1 for API 5, and 1.3 the last one for API 1 hosts.
 
 ### Upgrading from 2.x
 

@@ -1469,7 +1469,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         });
 
         // Export every post as JSON, or as Markdown files with front matter in a zip.
-        $api->route('GET', 'posts/export', function (array $body, array $query) use ($api): array {
+        $api->route('GET', 'posts/export', function (array $body, array $query) use ($api): mixed {
             unset($body);
             $posts = (new CmsStore($api))->posts();
             usort($posts, static fn(array $a, array $b): int => strcmp((string) $a['published_at'], (string) $b['published_at']));
@@ -1480,7 +1480,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 foreach ($posts as $post) {
                     $rows[] = $this->exportRow($api, $post);
                 }
-                return ['filename' => 'posts-' . $stamp . '.json', 'mime' => 'application/json', 'text' => json_encode(['posts' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)];
+                return $api->download((string) json_encode(['posts' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'posts-' . $stamp . '.json', 'application/json');
             }
             $files = [];
             foreach ($posts as $post) {
@@ -1504,18 +1504,17 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             if (!class_exists(ZipArchive::class)) {
                 return $this->fail('The zip extension is not available; export as JSON instead');
             }
-            $tmp = tempnam(sys_get_temp_dir(), 'cmsx');
+            $tmp = $api->tempFile();
             $zip = new ZipArchive();
-            if ($tmp === false || $zip->open($tmp, ZipArchive::OVERWRITE) !== true) {
+            if ($zip->open($tmp, ZipArchive::OVERWRITE) !== true) {
+                @unlink($tmp);
                 return $this->fail('Could not build the export');
             }
             foreach ($files as $name => $text) {
                 $zip->addFromString($name, $text);
             }
             $zip->close();
-            $data = (string) file_get_contents($tmp);
-            @unlink($tmp);
-            return ['filename' => 'posts-' . $stamp . '.zip', 'mime' => 'application/zip', 'base64' => base64_encode($data)];
+            return $api->downloadFile($tmp, 'posts-' . $stamp . '.zip', 'application/zip');
         });
 
         // Import from WordPress (WXR), Markdown files or this plugin's JSON. Posts keep their

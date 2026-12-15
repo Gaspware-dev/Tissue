@@ -773,28 +773,14 @@ function wireWorkspace(sneeze, root, editors) {
   });
   $('#cms-share-url')?.addEventListener('focus', (event) => event.target.select());
 
-  const download = (name, mime, data) => {
-    const blob = new Blob([data], { type: mime });
+  // API 9 routes answer with a real file download, so a plain link does the work.
+  const exportAs = (format) => {
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = name;
+    link.href = sneeze.url(`api/plugin/${sneeze.plugin.id}/posts/export?format=${format}`);
+    link.download = '';
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  };
-  const exportAs = async (format) => {
-    try {
-      const data = await call(`posts/export?format=${format}`);
-      if (data.base64) {
-        const bytes = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0));
-        download(data.filename, data.mime, bytes);
-      } else {
-        download(data.filename, data.mime, data.text);
-      }
-    } catch (error) {
-      note(error.message || 'Export failed', true);
-    }
   };
   $('#cms-export-json')?.addEventListener('click', () => exportAs('json'));
   $('#cms-export-markdown')?.addEventListener('click', () => exportAs('markdown'));
@@ -1769,6 +1755,15 @@ function wireWorkspace(sneeze, root, editors) {
     }
     return legacyPick();
   };
+  // API 9: choose several library images at once (null when the dialog is closed).
+  const pickImages = async () => {
+    if (typeof sneeze.studio?.pickMedia === 'function') {
+      const items = await sneeze.studio.pickMedia({ type: 'image', multiple: true, max: 30 });
+      return Array.isArray(items) ? items : items ? [items] : [];
+    }
+    const item = await legacyPick();
+    return item ? [item] : [];
+  };
 
   const uploadImages = async (files) => {
     const images = Array.from(files || []).filter((file) => file.type.startsWith('image/'));
@@ -1797,8 +1792,8 @@ function wireWorkspace(sneeze, root, editors) {
   const insertFromLibrary = async () => {
     const range = body.range();
     try {
-      const item = await pickImage();
-      if (item) body.insertImages([item], range);
+      const items = await pickImages();
+      if (items.length) body.insertImages(items, range);
     } catch (error) {
       note(error.message || 'Media unavailable', true);
     }
