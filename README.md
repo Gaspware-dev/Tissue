@@ -1,4 +1,9 @@
-# Tissue
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/img/logo-dark.svg">
+    <img src="assets/img/logo-light.svg" alt="Tissue" width="320">
+  </picture>
+</p>
 
 **A complete blog for your Sneeze site, with no code and no extra service.**
 Write in the studio, hit publish, and get plain static HTML you can host anywhere. Delete `/sneeze/` tomorrow and your blog still works.

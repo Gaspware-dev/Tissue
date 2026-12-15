@@ -3878,6 +3878,7 @@ HTML;
     {
         return <<<'HTML'
 <div id="cms-workspace">
+  <div class="cms-brand" role="img" aria-label="Tissue"></div>
   <div class="cms-tabs" id="cms-tabs" role="tablist" aria-label="Studio sections">
     <button type="button" class="is-active" data-cms-tab="posts">Posts</button>
     <button type="button" data-cms-tab="design" data-cms-admin hidden>Post design</button>

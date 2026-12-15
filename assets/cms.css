@@ -526,3 +526,15 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-settings__group legend { font-weight: 600; padding: 0 .4rem; }
 .cms-settings .contact-form__field { margin-bottom: .75rem; }
 .cms-settings input[type="text"], .cms-settings input[type="password"] { width: 100%; }
+
+/* Studio header logo. "light" art is for light backgrounds, "dark" for dark. */
+.cms-brand {
+  height: 32px;
+  margin: 0 0 12px;
+  background: url("img/logo-light.svg") left center / contain no-repeat;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cms-brand { background-image: url("img/logo-dark.svg"); }
+}
+:root[data-theme="dark"] .cms-brand,
+[data-theme="dark"] .cms-brand { background-image: url("img/logo-dark.svg"); }
