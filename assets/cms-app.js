@@ -2112,7 +2112,7 @@ function wireWorkspace(sneeze, root, editors) {
   loadMe().then((data) => {
     me = data || {};
     setAdmin(me.role === 'admin');
-    if (me.role === 'admin') design = wireDesign(root, call, note, editors);
+    if (me.role === 'admin') design = wireDesign(root, call, note, editors, sneeze);
     return loadPosts().then(() => {
       // A reload on #post-12 or #new-post opens that post again.
       const match = window.location.hash.match(/^#(?:post-(\d+)|new-post)$/);
@@ -2155,7 +2155,7 @@ function formatDay(value) {
   return date.toLocaleDateString(undefined, { dateStyle: 'medium' });
 }
 
-function wireDesign(root, call, note, editors) {
+function wireDesign(root, call, note, editors, sneeze) {
   const panel = root.querySelector('#cms-panel-design');
   const frame = root.querySelector('#cms-design-frame');
   const optionsHost = root.querySelector('#cms-design-options');
@@ -2346,6 +2346,35 @@ function wireDesign(root, call, note, editors) {
     editor.set(code[kind][lang] || '');
   };
 
+  // posts.html can be an ordinary page, edited with blocks in the page editor.
+  let postsPage = null;
+  const renderPostsPage = () => {
+    const box = root.querySelector('#cms-design-page');
+    box.hidden = kind !== 'posts';
+    root.querySelector('#cms-design-page-open').textContent = postsPage ? 'Open posts.html in the page editor' : 'Edit posts.html as a page';
+    root.querySelector('#cms-design-page-note').textContent = postsPage
+      ? 'posts.html is a page now. The template below still draws the tag, category and author pages.'
+      : 'Makes a page with a Posts list and Pagination block, so you can add or change blocks like on any page.';
+  };
+  root.querySelector('#cms-design-page-open')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const data = await call('posts/page', { method: 'POST', body: '{}' });
+      postsPage = { id: data.id };
+      renderPostsPage();
+      if (sneeze.studio && typeof sneeze.studio.openPage === 'function') {
+        await sneeze.studio.openPage(Number(data.id));
+      } else {
+        note(`posts.html is the page “Posts” (open it under Pages).`);
+      }
+    } catch (error) {
+      note(error.message || 'Could not open the page', true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   const selectKind = (next) => {
     kind = next;
     root.querySelectorAll('#cms-design-kind button').forEach((button) => {
@@ -2353,6 +2382,7 @@ function wireDesign(root, call, note, editors) {
     });
     help.textContent = HELP[kind];
     root.querySelector('#cms-design-post-field').hidden = kind !== 'post';
+    renderPostsPage();
     renderOptions();
     renderFields();
     renderNote();
@@ -2396,6 +2426,7 @@ function wireDesign(root, call, note, editors) {
       code[key] = { html: tpl.html, css: tpl.css, js: tpl.js };
     });
     Object.keys(dirty).forEach((key) => setDirty(key, false));
+    postsPage = data.posts_page || null;
     postSelect.innerHTML = '';
     if (!data.posts.length) {
       const item = document.createElement('option');
