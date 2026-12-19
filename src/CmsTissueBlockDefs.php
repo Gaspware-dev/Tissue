@@ -29,13 +29,21 @@ final class CmsTissueBlockDefs
         ];
     }
 
+    /** Shown in the editor when the block prints nothing (it needs the page around it). */
+    private const HINTS = [
+        'tissue-pagination' => 'Pagination: links show here once a Posts list on this page is set to "Split into pages" and has more than one page of posts.',
+        'tissue-post-field' => 'Post field: shows the chosen field of the post when this is placed in the Post template. Nothing to show on an ordinary page.',
+        'tissue-post-nav' => 'Previous / next post: shows links to the neighbouring posts when placed in the Post template.',
+        'tissue-toc' => 'Table of contents: lists the headings of the post when placed in the Post template and the post has enough headings.',
+    ];
+
     private static function def(string $name, string $slug, string $icon, array $fields, string $html, string $css, array $variants = []): array
     {
         $schema = ['fields' => $fields, 'slots' => []];
         if ($variants !== []) {
             $schema['variants'] = $variants;
         }
-        return ['name' => $name, 'slug' => $slug, 'category' => 'tissue', 'icon' => $icon, 'schema' => $schema, 'html' => $html, 'css' => $css, 'js' => ''];
+        return ['name' => $name, 'slug' => $slug, 'category' => 'tissue', 'icon' => $icon, 'schema' => $schema, 'html' => $html, 'css' => $css, 'js' => '', 'hint' => self::HINTS[$slug] ?? ''];
     }
 
     private static function yesNo(string $name, string $label): array

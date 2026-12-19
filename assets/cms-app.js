@@ -1104,14 +1104,35 @@ function wireWorkspace(sneeze, root, editors) {
   };
   const snapshot = () => JSON.stringify(formPayload());
 
+  // Fields left empty fill themselves in from the post; typing a value overrides them.
+  // autoExcerpt and firstImage mirror CmsPublish::autoExcerpt and ::firstImage.
+  const autoExcerpt = (html) => {
+    const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
+    doc.querySelectorAll('script,style').forEach((el) => el.remove());
+    const text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text.length <= 160) return text;
+    const cut = text.slice(0, 160);
+    const space = cut.lastIndexOf(' ');
+    return `${(space > 80 ? cut.slice(0, space) : cut).replace(/[ ,.;:!?-]+$/, '')}…`;
+  };
+  const firstImage = (html) => {
+    const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
+    for (const img of doc.querySelectorAll('img[src]')) {
+      const src = (img.getAttribute('src') || '').trim();
+      if (src && !/^data:/i.test(src)) return src;
+    }
+    return '';
+  };
+
   const fillPost = (post) => {
     $('#cms-post-id').value = post.id || '';
     titleInput.value = post.title || '';
     $('#cms-post-slug').value = post.slug || '';
     $('#cms-post-status').value = post.status || 'draft';
     body.set(post.body_editor ?? post.body_html ?? '');
-    $('#cms-post-excerpt').value = post.excerpt || '';
-    $('#cms-post-featured').value = post.featured_image || '';
+    const bodyHtml = post.body_html ?? '';
+    $('#cms-post-excerpt').value = post.excerpt && post.excerpt !== autoExcerpt(bodyHtml) ? post.excerpt : '';
+    $('#cms-post-featured').value = post.featured_image && post.featured_image !== firstImage(bodyHtml) ? post.featured_image : '';
     $('#cms-post-author-name').value = post.author_name || '';
     $('#cms-post-author-url').value = post.author_url || '';
     $('#cms-post-categories').value = (post.categories || []).join(', ');
@@ -1490,9 +1511,18 @@ function wireWorkspace(sneeze, root, editors) {
     }
 
     $('#cms-clear-featured').hidden = !payload.featured_image;
+    const autoEx = autoExcerpt(payload.body_html);
+    const autoImg = firstImage(payload.body_html);
+    const effExcerpt = payload.excerpt || autoEx;
+    const effImage = payload.featured_image || autoImg;
+    $('#cms-post-excerpt').placeholder = autoEx || 'Filled in from the text when left empty';
+    $('#cms-post-featured').placeholder = autoImg || 'Uses the first image in the text when left empty';
+    $('#cms-post-seo-title').placeholder = payload.title || 'Defaults to the title';
+    $('#cms-post-seo-description').placeholder = effExcerpt || 'Defaults to the excerpt';
+    $('#cms-post-og-image').placeholder = effImage || 'Defaults to the featured image';
     $('#cms-snippet-title').textContent = payload.seo_title || payload.title || 'Title';
     $('#cms-snippet-url').textContent = current?.address || `${postsBase()}posts/…`;
-    $('#cms-snippet-desc').textContent = payload.seo_description || payload.excerpt || 'Add an excerpt or a meta description to choose what search engines show here.';
+    $('#cms-snippet-desc').textContent = payload.seo_description || effExcerpt || 'Add an excerpt or a meta description to choose what search engines show here.';
     root.querySelectorAll('[data-cms-count]').forEach((el) => {
       const field = $(`#${el.dataset.cmsCount}`);
       const length = (field?.value || '').length;
