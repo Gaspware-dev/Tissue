@@ -92,6 +92,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             } finally {
                 // Pages 2, 3... of a Posts list follow whatever was just published.
                 $this->publishPaginated($api);
+                $this->republishPostsPage($api);
             }
         });
 
@@ -1709,6 +1710,15 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return $this->designState($api);
         }, ['admin' => true]);
 
+        // Make posts.html an ordinary Sneeze page (slug "posts") so it can be edited with blocks in the studio.
+        $api->route('POST', 'posts/page', function () use ($api): array {
+            try {
+                return $this->ensurePostsPage($api);
+            } catch (Throwable $e) {
+                return $this->fail($e->getMessage());
+            }
+        }, ['admin' => true]);
+
         $api->route('GET', 'posts/files', function () use ($api): array {
             $files = [];
             foreach ($this->sortedPosts($this->scanPostFiles($api)) as $post) {
@@ -3254,6 +3264,78 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     }
 
     /** True when a page that is not archived publishes {slug}.html itself. */
+    /** The ordinary page with slug "posts" that publishes posts.html, or null. @return array<string, mixed>|null */
+    private function postsPage(PluginApi $api): ?array
+    {
+        foreach ($api->pages() as $page) {
+            if (is_array($page) && ($page['archived_at'] ?? null) === null && trim((string) ($page['slug'] ?? ''), '/') === 'posts') {
+                return $page;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The page that publishes posts.html: found, or created with a Posts list, Pagination and a Tag cloud.
+     *
+     * @return array{id: int, created: bool, status: string}
+     */
+    private function ensurePostsPage(PluginApi $api): array
+    {
+        $page = $this->postsPage($api);
+        if ($page !== null) {
+            return ['id' => (int) $page['id'], 'created' => false, 'status' => (string) ($page['status'] ?? 'draft')];
+        }
+        $types = [];
+        foreach ($api->blockTypes() as $type) {
+            $types[CmsBlocks::kind((string) ($type['slug'] ?? '')) ?? ''] = (int) ($type['id'] ?? 0);
+        }
+        $blocks = [];
+        foreach ([
+            [CmsBlocks::POSTS_LIST, ['heading' => 'Posts', 'count' => 10, 'paginate' => 'Yes']],
+            [CmsBlocks::PAGINATION, []],
+            [CmsBlocks::TAG_CLOUD, ['heading' => 'Topics', 'kind' => 'Tags', 'counts' => 'Yes']],
+        ] as [$kind, $data]) {
+            if (($types[$kind] ?? 0) > 0) {
+                $blocks[] = ['block_type_id' => $types[$kind], 'data' => $data];
+            }
+        }
+        if ($blocks === []) {
+            throw new RuntimeException('The post blocks are not installed. Disable and enable the plugin, then try again.');
+        }
+        $page = $api->createPage(['title' => 'Posts', 'slug' => 'posts', 'blocks' => $blocks]);
+        $this->resetCaches();
+        // createPage() leaves a draft: publish it now. The publish.finished listener writes posts.html again if needed.
+        $api->publish((int) $page['id']);
+        $this->resetCaches();
+        $this->republishPostsPage($api);
+        $api->audit('posts_page_created', 'posts');
+        return ['id' => (int) $page['id'], 'created' => true, 'status' => 'published'];
+    }
+
+    /**
+     * Sneeze removes the old generated posts.html after it has written the page that replaces it, so the
+     * first publish of a page with slug "posts" can leave no file. Publish that page again when it is missing.
+     */
+    private function republishPostsPage(PluginApi $api): void
+    {
+        if ($this->rebuilding) {
+            return;
+        }
+        $page = $this->postsPage($api);
+        if ($page === null || ($page['status'] ?? '') !== 'published' || $api->readSiteFile(CmsPublish::INDEX_PATH) !== null) {
+            return;
+        }
+        $this->rebuilding = true;
+        try {
+            $api->rebuildPages(['ids' => [(int) $page['id']]]);
+        } catch (Throwable $e) {
+            $this->warnings[] = 'posts.html was not written again: ' . $e->getMessage();
+        } finally {
+            $this->rebuilding = false;
+        }
+    }
+
     private function hostPageOwns(PluginApi $api, string $slug): bool
     {
         // Posts are pages too, but pages() leaves their kind out unless asked.
@@ -3644,6 +3726,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'schema' => CmsDesign::schema(),
             'templates' => $templates,
             'posts' => $posts,
+            'posts_page' => ($host = $this->postsPage($api)) === null ? null : ['id' => (int) $host['id'], 'status' => (string) ($host['status'] ?? '')],
         ];
     }
 
@@ -4151,6 +4234,10 @@ HTML;
       </div>
     </div>
     <p class="muted" id="cms-design-help"></p>
+    <p class="cms-design__page" id="cms-design-page" hidden>
+      <button type="button" class="btn btn--primary btn--sm" id="cms-design-page-open">Edit posts.html as a page</button>
+      <span class="muted" id="cms-design-page-note"></span>
+    </p>
     <div class="cms-design">
       <div class="cms-design__controls">
         <h4>Layout</h4>

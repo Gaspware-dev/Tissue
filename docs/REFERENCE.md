@@ -43,6 +43,8 @@ The Posts tab lists every post in a table with its status, categories and tags, 
 
 **History, comments and review.** A post is a page, so it has Sneeze's version history: every save checkpoints the page, and **Version history** in the sidebar opens the studio's history panel, where you compare and restore versions. **Comments** and **Review** open the studio's comment thread and review panel for the post. With review before publishing on (Settings), a post needs an admin's approval before it goes live, from the editor, the canvas or the scheduler. Restoring a version brings back the title, body and SEO fields; the post fields in page meta (tags, excerpt and so on) are not part of Sneeze's versions.
 
+**posts.html as a page.** Under **Post design → Post list**, **Edit posts.html as a page** creates an ordinary page with the slug `posts` (a Posts list, Pagination and a Tag cloud) and opens it in the page editor, so you can add or rearrange blocks. While that page exists it publishes posts.html; tag, category and author pages still use the Posts template. Delete the page to go back.
+
 **Writing.** The settings sidebar starts closed (the **Settings** button opens it; the choice is remembered). Empty excerpt, featured image and author fill themselves in; typing overrides. Type `/` on an empty line for a menu of blocks, paste a web address over selected text to link it, and use the date shortcuts (Now, Tomorrow, Next Monday). **Publish** warns about missing alt text, categories and over-long SEO fields, and lets you publish anyway.
 
 **Focus mode and shortcuts.** **Focus** hides the studio around the editor (Esc leaves). The command palette (Ctrl/Cmd+K) has **New post** (Ctrl/Cmd+Alt+N), **Save and publish this post** (Ctrl/Cmd+Alt+P), **Focus mode** (Ctrl/Cmd+Alt+F) and **All posts**.
@@ -182,7 +184,7 @@ Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html` and th
 
 ## Remote sources
 
-Only an admin sees Remote sources. A source is an `http` or `https` JSON URL, a list path, an id path, and a field mapping. Sync now fetches that URL, upserts entries by external id, and copies matching entries onto bound blocks.
+Only an admin sees Remote sources. A source is an `https` JSON URL on a public host (local and private addresses, redirects and answers over 2 MB are refused), a list path, an id path, and a field mapping. Sync now fetches that URL, upserts entries by external id, and copies matching entries onto bound blocks.
 
 The plugin always keeps one source named Built-in posts. It can be renamed. It cannot be deleted, and its config does not change. Published posts are that source’s entries.
 

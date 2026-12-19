@@ -903,6 +903,19 @@ $fix = $call('POST', 'posts/orphans', ['action' => 'rebuild', 'ids' => [$helloId
 ok(is_file("$site/posts/hello-world-2024-03-01-1000.html") && $fix['report']['missing'] === [], 'rebuild writes the missing file again');
 $call('POST', 'posts/publish');
 
+// posts.html as an ordinary page: the button's route creates it, and the file exists after the first publish.
+$made = $call('POST', 'posts/page');
+ok(($made['created'] ?? false) === true && (int) ($made['id'] ?? 0) > 0, 'posts/page creates the posts page: ' . json_encode($made));
+$postsHtml = (string) @file_get_contents("$site/posts.html");
+ok($postsHtml !== '' && str_contains($postsHtml, 'tissue-posts__item') && !str_contains($postsHtml, 'cms-search') && !preg_match('#(?:href|src)="/sneeze/#', $postsHtml), 'posts.html comes from the page after the first publish');
+$again = $call('POST', 'posts/page');
+ok(($again['created'] ?? true) === false && (int) $again['id'] === (int) $made['id'], 'posts/page finds the page the second time');
+@unlink("$site/posts.html");
+(new Publisher())->publishPage((int) $made['id'], null);
+ok(is_file("$site/posts.html"), 'a publish that leaves no posts.html is repeated once');
+$design = $call('GET', 'design');
+ok((int) ($design['posts_page']['id'] ?? 0) === (int) $made['id'], 'design state names the posts page');
+
 if (getenv('KEEP_SITE')) {
     echo "site: $site\n";
 }

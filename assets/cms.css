@@ -548,3 +548,4 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-slash[hidden] { display: none; }
 .cms-slash button { text-align: left; padding: .4rem .6rem; border: 0; background: none; border-radius: 6px; cursor: pointer; color: inherit; font: inherit; }
 .cms-slash button.is-active, .cms-slash button:hover { background: rgba(127,127,127,.18); }
+.cms-design__page { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: .5rem 0 1rem; }
