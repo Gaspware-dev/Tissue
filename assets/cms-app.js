@@ -805,7 +805,29 @@ function wireWorkspace(sneeze, root, editors) {
     }
   });
 
-  call('me').catch(() => ({}))
+  // The first request after a plugin is enabled or updated can reach the server before its routes are
+  // ready (a 404 "Not found"). Ask again a few times before giving up, and share the answer.
+  let mePending = null;
+  const loadMe = () => {
+    if (!mePending) {
+      const attempt = async (left) => {
+        try {
+          return await call('me');
+        } catch (error) {
+          if (left <= 0) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 700 * (5 - left)));
+          return attempt(left - 1);
+        }
+      };
+      mePending = attempt(4).catch((error) => {
+        mePending = null;
+        throw error;
+      });
+    }
+    return mePending;
+  };
+
+  loadMe().catch(() => ({}))
     .then((info) => import(new URL(`cms-orphans.js?v=${encodeURIComponent(info?.build || Date.now())}`, import.meta.url).href))
     .then((module) => module.default({ root, call, note, loadPosts, confirm: askConfirm }))
     .catch(() => {});
@@ -2087,7 +2109,7 @@ function wireWorkspace(sneeze, root, editors) {
     if (previewModal && !previewModal.hidden) previewModal.hidden = true;
   });
 
-  call('me').then((data) => {
+  loadMe().then((data) => {
     me = data || {};
     setAdmin(me.role === 'admin');
     if (me.role === 'admin') design = wireDesign(root, call, note, editors);
@@ -2097,7 +2119,7 @@ function wireWorkspace(sneeze, root, editors) {
       if (match) openEditor(match[1] ? Number(match[1]) : 0);
       return me.role === 'admin' ? loadSources() : null;
     });
-  }).catch((error) => note(error.message || 'CMS failed to load', true));
+  }).catch((error) => note(`${error.message || 'CMS failed to load'}. Reload the page to try again.`, true));
 }
 
 function fillDatalist(list, values) {
