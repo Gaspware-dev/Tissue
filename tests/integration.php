@@ -598,6 +598,14 @@ if (method_exists($api, 'pageField') && method_exists($api, 'rebuildPages')) {
     ok(str_contains($blogHtml, 'tissue-posts__item') && str_contains($blogHtml, 'tissue-pagination') && str_contains($blogHtml, '/blog/page/2/'), 'paginated Posts list links to its second page');
     ok(is_file("$site/blog/page/2/index.html") && !str_contains((string) file_get_contents("$site/blog/page/2/index.html"), '/sneeze/'), 'page 2 is published as a plain static file');
     ok(str_contains($news, 'href="/posts.html">All posts</a>'), 'Latest posts links posts.html');
+    // Blocks that need the page around them print nothing when published, but say why in the editor preview.
+    $needs = array_values(array_filter(CmsBlocks::definitions(), static fn (array $d): bool => in_array(CmsBlocks::kind((string) $d['slug']), [CmsBlocks::PAGINATION, CmsBlocks::POST_FIELD, CmsBlocks::POST_NAV, CmsBlocks::TOC], true)));
+    $hinted = 0;
+    foreach ($needs as $d) {
+        $spec = CmsBlockTypes::spec($d);
+        $hinted += trim((string) $spec['render']([], ['preview' => false])) === '' && str_contains((string) $spec['render']([], ['preview' => true]), 'dashed') ? 1 : 0;
+    }
+    ok($needs !== [] && $hinted === count($needs), 'empty context blocks show a hint in the editor preview and nothing when published');
     ok(!str_contains($news, 'object-position'), 'no focal point before one is set');
 
     // Publishing posts republishes the pages that show them.

@@ -45,9 +45,22 @@ final class CmsBlockTypes
                 if ($fill !== null) {
                     $data = $fill($data, $context);
                 }
-                return self::render($def, $data, !empty($context['preview']));
+                $preview = !empty($context['preview']);
+                $html = self::render($def, $data, $preview);
+                if ($preview && trim($html) === '') {
+                    // Blocks that depend on the page around them print nothing on their own; say why in the editor.
+                    return self::hint((string) ($def['hint'] ?? '') ?: 'Nothing to show here yet.');
+                }
+                return $html;
             },
         ];
+    }
+
+    /** Editor-only note for a block that publishes as nothing. Never part of a published page. */
+    public static function hint(string $text): string
+    {
+        return '<div style="padding:.75rem 1rem;margin:.5rem 0;border:1px dashed #999;border-radius:6px;color:#666;font:14px/1.4 system-ui,sans-serif">'
+            . htmlspecialchars($text, ENT_QUOTES | ENT_HTML5, 'UTF-8') . '</div>';
     }
 
     /**
