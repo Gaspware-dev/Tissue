@@ -184,7 +184,7 @@ Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html` and th
 
 ## Remote sources
 
-Only an admin sees Remote sources. A source is an `http` or `https` JSON URL, a list path, an id path, and a field mapping. Sync now fetches that URL, upserts entries by external id, and copies matching entries onto bound blocks.
+Only an admin sees Remote sources. A source is an `https` JSON URL on a public host (local and private addresses, redirects and answers over 2 MB are refused), a list path, an id path, and a field mapping. Sync now fetches that URL, upserts entries by external id, and copies matching entries onto bound blocks.
 
 The plugin always keeps one source named Built-in posts. It can be renamed. It cannot be deleted, and its config does not change. Published posts are that source’s entries.
 

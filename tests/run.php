@@ -142,7 +142,9 @@ $missing = CmsSync::mapPayload(['data' => []], ['list_path' => 'data.missing']);
 checkSame($missing['ok'], false, 'missing list_path fails');
 
 check(CmsSync::urlError('https://example.com/posts.json') === null, 'https url accepted');
-check(CmsSync::urlError('http://example.com/a') === null, 'http url accepted');
+check(is_string(CmsSync::urlError('http://example.com/a')), 'plain http url rejected');
+check(!CmsSync::isPublicAddress('127.0.0.1') && !CmsSync::isPublicAddress('10.0.0.5') && !CmsSync::isPublicAddress('169.254.169.254') && !CmsSync::isPublicAddress('192.168.1.1') && !CmsSync::isPublicAddress('::1') && !CmsSync::isPublicAddress('::ffff:127.0.0.1') && !CmsSync::isPublicAddress('100.64.0.1') && CmsSync::isPublicAddress('93.184.216.34'), 'private, loopback and link-local addresses are not public');
+check(CmsSync::fetch('https://127.0.0.1/x.json')['ok'] === false && CmsSync::fetch('https://localhost/x.json')['ok'] === false && CmsSync::fetch('https://169.254.169.254/latest/meta-data/')['ok'] === false, 'source fetch refuses local and private hosts');
 check(is_string(CmsSync::urlError('ftp://example.com/a')), 'ftp url rejected');
 check(is_string(CmsSync::urlError('https://user:pass@example.com/a')), 'url credentials rejected');
 check(is_string(CmsSync::urlError('')), 'blank url rejected');

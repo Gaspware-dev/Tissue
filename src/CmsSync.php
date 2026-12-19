@@ -49,7 +49,14 @@ class CmsSync
         return ['ok' => true, 'items' => $items];
     }
 
+    /** Largest remote response read, in bytes. */
+    public const MAX_BYTES = 2097152;
+
     /**
+     * Fetch a remote JSON file for a source. The address is chosen by an admin, so it must not reach the
+     * server's own network: https only, every address the host resolves to must be public, the request is
+     * pinned to the address that was checked, redirects are not followed, and the answer is capped.
+     *
      * @return array{ok: true, payload: mixed}|array{ok: false, error: string}
      */
     public static function fetch(string $url): array
@@ -58,24 +65,83 @@ class CmsSync
         if ($error !== null) {
             return ['ok' => false, 'error' => $error];
         }
-
-        $context = stream_context_create([
-            'http' => [
-                'method' => 'GET',
-                'header' => "Accept: application/json\r\n",
-                'timeout' => 15,
-                'follow_location' => 1,
-            ],
-        ]);
-        $raw = @file_get_contents($url, false, $context);
-        if ($raw === false) {
-            return ['ok' => false, 'error' => 'Failed to fetch CMS URL'];
+        if (!function_exists('curl_init')) {
+            return ['ok' => false, 'error' => 'The PHP curl extension is needed to fetch a source'];
         }
-        $decoded = json_decode($raw, true);
+        $parts = parse_url(trim($url));
+        $host = strtolower((string) $parts['host']);
+        $port = (int) ($parts['port'] ?? 443);
+        $ip = self::publicAddress($host);
+        if ($ip === null) {
+            return ['ok' => false, 'error' => 'That address is not a public host'];
+        }
+        $body = '';
+        $tooBig = false;
+        $ch = curl_init(trim($url));
+        curl_setopt_array($ch, [
+            CURLOPT_HTTPGET => true,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_RESOLVE => [$host . ':' . $port . ':' . $ip],
+            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_TIMEOUT => 15,
+            CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$body, &$tooBig): int {
+                $body .= $chunk;
+                if (strlen($body) > self::MAX_BYTES) {
+                    $tooBig = true;
+                    return 0;
+                }
+                return strlen($chunk);
+            },
+        ]);
+        $ok = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        if ($tooBig) {
+            return ['ok' => false, 'error' => 'The response is larger than 2 MB'];
+        }
+        if ($ok === false || $status < 200 || $status >= 300) {
+            return ['ok' => false, 'error' => $status >= 300 && $status < 400 ? 'The address redirects; use the final address' : 'Failed to fetch CMS URL'];
+        }
+        $decoded = json_decode($body, true);
         if (!is_array($decoded)) {
             return ['ok' => false, 'error' => 'CMS response was not JSON'];
         }
         return ['ok' => true, 'payload' => $decoded];
+    }
+
+    /** The first address of a host when every address it resolves to is public, else null. */
+    public static function publicAddress(string $host): ?string
+    {
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            $addresses = [$host];
+        } else {
+            $addresses = [];
+            foreach (@dns_get_record($host, DNS_A | DNS_AAAA) ?: [] as $record) {
+                $addresses[] = (string) ($record['ip'] ?? $record['ipv6'] ?? '');
+            }
+        }
+        $addresses = array_values(array_filter($addresses, static fn (string $a): bool => $a !== ''));
+        if ($addresses === []) {
+            return null;
+        }
+        foreach ($addresses as $address) {
+            if (!self::isPublicAddress($address)) {
+                return null;
+            }
+        }
+        return $addresses[0];
+    }
+
+    public static function isPublicAddress(string $address): bool
+    {
+        if (str_starts_with(strtolower($address), '::ffff:')) {
+            $address = substr($address, 7);
+        }
+        return filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false
+            && !preg_match('/^(0\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/', $address);
     }
 
     public static function urlError(string $url): ?string
@@ -89,8 +155,8 @@ class CmsSync
             return 'A valid http(s) URL is required';
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        if (!in_array($scheme, ['http', 'https'], true) || empty($parts['host'])) {
-            return 'A valid http(s) URL is required';
+        if ($scheme !== 'https' || empty($parts['host'])) {
+            return 'A valid https URL is required';
         }
         if (isset($parts['user']) || isset($parts['pass'])) {
             return 'A valid http(s) URL is required';
