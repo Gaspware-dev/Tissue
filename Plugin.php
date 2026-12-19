@@ -2168,8 +2168,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         }
 
         $status = ($body['status'] ?? 'draft') === 'published' ? 'published' : 'draft';
-        $excerpt = trim((string) ($body['excerpt'] ?? ''));
-        $featured = trim((string) ($body['featured_image'] ?? ''));
+        // Left empty, the excerpt, the featured image and the author fill themselves in; anything typed wins.
+        // A password post never copies its text into lists, feeds or meta tags, so nothing is filled in for it.
+        $locked = trim((string) ($body['password'] ?? '')) !== '';
+        $excerpt = trim((string) ($body['excerpt'] ?? '')) ?: ($locked ? '' : CmsPublish::autoExcerpt($bodyHtml));
+        $featured = trim((string) ($body['featured_image'] ?? '')) ?: ($locked ? '' : CmsPublish::firstImage($bodyHtml));
         $publishedAt = trim((string) ($body['published_at'] ?? ''));
         if ($publishedAt !== '') {
             // The form sends 2026-11-30T14:05 from a date picker; store 2026-11-30 14:05:00.
@@ -2206,7 +2209,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'body_html' => $bodyHtml,
             'excerpt' => $excerpt,
             'featured_image' => $featured,
-            'author_name' => trim((string) ($body['author_name'] ?? '')),
+            'author_name' => trim((string) ($body['author_name'] ?? '')) ?: trim((string) ($previous['author_name'] ?? '')) ?: trim((string) ($api->user()['display_name'] ?? $api->user()['username'] ?? '')),
             'author_url' => trim((string) ($body['author_url'] ?? '')),
             'categories' => CmsStore::stringList($body['categories'] ?? []),
             'tags' => CmsStore::stringList($body['tags'] ?? []),
@@ -4055,11 +4058,11 @@ HTML;
           </details>
           <details class="cms-side">
             <summary>Excerpt</summary>
-            <div class="contact-form__field"><label for="cms-post-excerpt" class="sr-only">Excerpt</label><textarea id="cms-post-excerpt" rows="4"></textarea><small class="muted">Shown in post lists, and as the meta description when that is empty.</small></div>
+            <div class="contact-form__field"><label for="cms-post-excerpt" class="sr-only">Excerpt</label><textarea id="cms-post-excerpt" rows="4"></textarea><small class="muted">Filled in from the text when empty. Type to override. Used in post lists and as the meta description.</small></div>
           </details>
           <details class="cms-side">
             <summary>Author</summary>
-            <div class="contact-form__field"><label for="cms-post-author-name">Name</label><input type="text" id="cms-post-author-name"></div>
+            <div class="contact-form__field"><label for="cms-post-author-name">Name</label><input type="text" id="cms-post-author-name" placeholder="Your name when left empty"></div>
             <div class="contact-form__field"><label for="cms-post-author-url">Link</label><input type="url" id="cms-post-author-url" placeholder="https://"></div>
           </details>
           <details class="cms-side">
@@ -4071,6 +4074,7 @@ HTML;
             </div>
             <div class="contact-form__field"><label for="cms-post-seo-title">SEO title <span class="muted" data-cms-count="cms-post-seo-title" data-max="60"></span></label><input type="text" id="cms-post-seo-title" placeholder="Defaults to the title"></div>
             <div class="contact-form__field"><label for="cms-post-seo-description">Meta description <span class="muted" data-cms-count="cms-post-seo-description" data-max="160"></span></label><textarea id="cms-post-seo-description" rows="3" placeholder="Defaults to the excerpt"></textarea></div>
+            <details class="cms-subside"><summary>More search and social options</summary>
             <div class="contact-form__field"><label for="cms-post-og-image">Social image</label>
               <div class="cms-image-field"><input type="text" id="cms-post-og-image" placeholder="Defaults to the featured image"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-og">Library</button></div>
             </div>
@@ -4082,6 +4086,7 @@ HTML;
                 <option value="noindex,nofollow">Hide, don’t follow links (noindex, nofollow)</option>
               </select>
             </div>
+            </details>
           </details>
           <details class="cms-side">
             <summary>Authors, language and visibility</summary>

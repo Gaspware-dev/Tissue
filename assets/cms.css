@@ -538,3 +538,4 @@ button.cms-table__title:hover { text-decoration: underline; }
 }
 :root[data-theme="dark"] .cms-brand,
 [data-theme="dark"] .cms-brand { background-image: url("img/logo-dark.svg"); }
+.cms-subside { margin-top: .5rem; } .cms-subside > summary { cursor: pointer; color: var(--color-muted); font-size: .9rem; padding: .35rem 0; }

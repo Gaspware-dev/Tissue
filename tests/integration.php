@@ -99,6 +99,12 @@ ok(($r['post']['file'] ?? '') === 'hello-world-2024-03-01-1000', 'new post file 
 $helloId = (int) $r['post']['id'];
 $r = $call('POST', 'posts', ['title' => 'Second Post', 'status' => 'published', 'body_markdown' => 'Two', 'published_at' => '2024-04-02 14:05:00', 'featured_image' => (string) $smallMedia['path']]);
 ok(($r['post']['file'] ?? '') === 'second-post-2024-04-02-1405', 'second post file');
+$auto = $call('POST', 'posts', ['title' => 'Auto fields', 'status' => 'draft', 'body_html' => '<p>' . str_repeat('word ', 60) . '</p><img src="uploads/pic.jpg" alt="">']);
+$autoPost = $auto['post'] ?? $auto;
+ok(mb_strlen((string) ($autoPost['excerpt'] ?? '')) > 80 && mb_strlen((string) $autoPost['excerpt']) <= 161 && str_ends_with((string) $autoPost['excerpt'], '…'), 'empty excerpt is made from the text');
+ok(($autoPost['featured_image'] ?? '') !== '' && str_contains((string) $autoPost['featured_image'], 'pic.jpg') && ($autoPost['seo_description'] ?? '') === ($autoPost['excerpt'] ?? 'x') && ($autoPost['og_image'] ?? '') === ($autoPost['featured_image'] ?? 'x'), 'empty featured image, meta description and social image follow the post');
+$call('DELETE', 'posts', [], ['id' => (string) ($autoPost['id'] ?? 0)]);
+$call('DELETE', 'posts/trash', [], ['id' => (string) ($autoPost['id'] ?? 0)]);
 $r = $call('POST', 'posts', ['title' => 'Draft one', 'status' => 'draft']);
 ok(($r['post']['file'] ?? null) === null, 'drafts get no file name');
 $r = $call('POST', 'posts', ['id' => $helloId, 'title' => 'Hello Renamed', 'status' => 'published', 'body_markdown' => '# Hi', 'published_at' => '2024-03-01 10:00:00', 'featured_image' => (string) $bigMedia['path'], 'tags' => 'launch']);
