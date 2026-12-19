@@ -3985,11 +3985,12 @@ HTML;
         <button type="button" class="cms-pill cms-pill--check" id="cms-check-badge" title="Open the writing checks" hidden></button>
         <span class="muted cms-editor__saved" id="cms-editor-saved" aria-live="polite"></span>
         <span class="cms-editor__spacer"></span>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-side" aria-pressed="false" aria-controls="cms-editor-side" title="Show or hide the post settings: date, categories, image, SEO">Settings</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-focus-post" title="Hide the studio around the editor (Esc leaves)">Focus</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-split-post" aria-pressed="false" title="Show the post as it will look beside the text">Live preview</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-preview-post">Preview</button>
         <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post" title="Save (Ctrl or Cmd + S)">Save</button>
-        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Save and publish (Ctrl or Cmd + Enter)">Save and publish</button>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Publish (Ctrl or Cmd + Enter)">Publish</button>
       </header>
       <div class="cms-editor__banner" id="cms-draft-banner" hidden>
         <span id="cms-draft-text"></span>
@@ -4023,13 +4024,14 @@ HTML;
           <small class="muted" id="cms-post-body-note" hidden>The text editor is off in Settings, so the body is edited as HTML.</small>
           <p class="muted cms-editor__count" id="cms-word-count"></p>
         </div>
-        <aside class="cms-editor__side" aria-label="Post settings">
+        <aside class="cms-editor__side" id="cms-editor-side" aria-label="Post settings">
           <details class="cms-side" open>
             <summary>Publishing</summary>
             <div class="contact-form__field"><label for="cms-post-status">Status</label>
               <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
             </div>
             <div class="contact-form__field"><label for="cms-post-published-at">Publish date</label><input type="datetime-local" id="cms-post-published-at">
+              <span class="cms-presets" role="group" aria-label="Date shortcuts"><button type="button" class="btn btn--ghost btn--sm" data-preset="now">Now</button><button type="button" class="btn btn--ghost btn--sm" data-preset="tomorrow">Tomorrow 08:00</button><button type="button" class="btn btn--ghost btn--sm" data-preset="monday">Next Monday 08:00</button><button type="button" class="btn btn--ghost btn--sm" data-preset="clear">Clear</button></span>
               <small class="muted" id="cms-post-schedule-note">Leave empty to use the time you publish. Pick a future time to schedule the post.</small>
             </div>
             <label class="cms-check"><input type="checkbox" id="cms-post-pinned"> <span>Pin to the top<small class="muted">First on posts.html and in Latest posts blocks.</small></span></label>
@@ -4045,7 +4047,7 @@ HTML;
           <details class="cms-side" open>
             <summary>Categories, tags and series</summary>
             <div class="contact-form__field"><label for="cms-post-categories">Categories</label><input type="text" id="cms-post-categories" placeholder="news, product" list="cms-term-list"><small class="muted">Separate with commas.</small></div>
-            <div class="contact-form__field"><label for="cms-post-tags">Tags</label><input type="text" id="cms-post-tags" placeholder="launch, seo"></div>
+            <div class="contact-form__field"><label for="cms-post-tags">Tags</label><input type="text" id="cms-post-tags" placeholder="launch, seo"><small class="muted cms-suggest" id="cms-tag-suggest" hidden></small></div>
             <div class="contact-form__field"><label for="cms-post-series">Series</label><input type="text" id="cms-post-series" list="cms-series-list" placeholder="None">
               <small class="muted" id="cms-series-note">Posts with the same series name get “Part 1 of 3” and links between the parts, oldest first.</small>
             </div>

@@ -1332,6 +1332,73 @@ function wireWorkspace(sneeze, root, editors) {
     });
   }
 
+  // The settings sidebar starts closed so writing is just title and text; the choice is remembered.
+  const sideToggle = $('#cms-toggle-side');
+  const sideBox = $('#cms-editor-side');
+  const layoutBox = form.querySelector('.cms-editor__layout');
+  const setSide = (open) => {
+    if (!sideBox || !layoutBox) return;
+    sideBox.hidden = !open;
+    layoutBox.classList.toggle('no-side', !open);
+    sideToggle?.setAttribute('aria-pressed', open ? 'true' : 'false');
+    try { localStorage.setItem('cms.sidebar', open ? '1' : '0'); } catch { /* private mode */ }
+  };
+  let sideOpen = false;
+  try { sideOpen = localStorage.getItem('cms.sidebar') === '1'; } catch { /* private mode */ }
+  setSide(sideOpen);
+  sideToggle?.addEventListener('click', () => setSide(sideBox.hidden));
+
+  // Date shortcuts next to the publish date.
+  form.querySelector('.cms-presets')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-preset]');
+    if (!button) return;
+    const at = new Date();
+    if (button.dataset.preset === 'clear') {
+      $('#cms-post-published-at').value = '';
+    } else {
+      if (button.dataset.preset === 'tomorrow') {
+        at.setDate(at.getDate() + 1);
+        at.setHours(8, 0, 0, 0);
+      } else if (button.dataset.preset === 'monday') {
+        at.setDate(at.getDate() + ((8 - at.getDay()) % 7 || 7));
+        at.setHours(8, 0, 0, 0);
+      }
+      const pad = (n) => String(n).padStart(2, '0');
+      $('#cms-post-published-at').value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    }
+    $('#cms-post-published-at').dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  // Tags and categories already used on other posts, one click away.
+  const tagBox = $('#cms-tag-suggest');
+  const suggestTerms = () => {
+    if (!tagBox) return;
+    const have = new Set($('#cms-post-tags').value.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean));
+    const counts = new Map();
+    posts.forEach((post) => (post.tags || []).forEach((tag) => {
+      if (!have.has(String(tag).toLowerCase())) counts.set(tag, (counts.get(tag) || 0) + 1);
+    }));
+    const top = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([tag]) => tag);
+    tagBox.hidden = !top.length;
+    tagBox.innerHTML = top.length ? `Used before: ${top.map((tag) => `<button type="button" class="btn btn--ghost btn--sm" data-add-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join(' ')}` : '';
+    const cats = new Map();
+    posts.forEach((post) => (post.categories || []).forEach((cat) => cats.set(cat, (cats.get(cat) || 0) + 1)));
+    const topCat = Array.from(cats.entries()).sort((a, b) => b[1] - a[1])[0];
+    $('#cms-post-categories').placeholder = topCat ? `Most used: ${topCat[0]}` : 'news, product';
+  };
+  tagBox?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-add-tag]');
+    if (!button) return;
+    const field = $('#cms-post-tags');
+    field.value = field.value.trim().replace(/,\s*$/, '');
+    field.value = field.value ? `${field.value}, ${button.dataset.addTag}` : button.dataset.addTag;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    suggestTerms();
+  });
+  $('#cms-post-tags')?.addEventListener('input', suggestTerms);
+  window.addEventListener('cms:open-post', () => setTimeout(suggestTerms, 0));
+  setTimeout(suggestTerms, 500);
+
   // Focus mode: the studio hides its sidebar, top bar and panels around the editor.
   const focusButton = $('#cms-focus-post');
   const setFocus = (on) => {
@@ -1361,7 +1428,7 @@ function wireWorkspace(sneeze, root, editors) {
       if (sneeze.studio.openWorkspace) sneeze.studio.openWorkspace(`plugin-${sneeze.plugin.id}-cms`);
     };
     command({ id: 'cms-new-post', label: 'New post', keywords: ['write', 'blog', 'cms'], shortcut: 'mod+alt+n', bind: true, run: () => { inWorkspace(); openEditor(0); } });
-    command({ id: 'cms-publish-post', label: 'Save and publish this post', keywords: ['cms'], shortcut: 'mod+alt+p', bind: true, run: () => { if (!form.hidden) save(true); } });
+    command({ id: 'cms-publish-post', label: 'Publish this post', keywords: ['cms'], shortcut: 'mod+alt+p', bind: true, run: () => { if (!form.hidden) publish(); } });
     command({ id: 'cms-focus', label: 'Focus mode for the post editor', keywords: ['distraction free', 'zen', 'cms'], shortcut: 'mod+alt+f', bind: true, run: () => { if (!form.hidden) setFocus(!sneeze.studio.isFocusMode()); } });
     command({ id: 'cms-posts', label: 'All posts', keywords: ['cms', 'blog'], run: () => { inWorkspace(); closeEditor(); } });
   }
@@ -1397,18 +1464,38 @@ function wireWorkspace(sneeze, root, editors) {
     }
   };
 
+  // Things worth a second look before the post goes live. Nothing blocks: the writer can publish anyway.
+  const readyIssues = (payload) => {
+    const issues = [];
+    const doc = new DOMParser().parseFromString(`<div>${payload.body_html || ''}</div>`, 'text/html');
+    const noAlt = Array.from(doc.querySelectorAll('img')).filter((img) => !(img.getAttribute('alt') || '').trim()).length;
+    if (!doc.body.textContent.trim() && !doc.querySelector('img,iframe,video')) issues.push('The post has no text.');
+    if (noAlt) issues.push(`${noAlt} ${noAlt === 1 ? 'image has' : 'images have'} no alt text.`);
+    if (!String(payload.categories || '').trim() && !String(payload.tags || '').trim()) issues.push('No category or tag.');
+    if ((payload.seo_title || '').length > 60) issues.push('The SEO title is over 60 characters.');
+    if ((payload.seo_description || '').length > 160) issues.push('The meta description is over 160 characters.');
+    return issues;
+  };
+  const publish = async () => {
+    const payload = formPayload();
+    if (!payload.title) return save(true);
+    const issues = readyIssues(payload);
+    if (issues.length && !(await askConfirm(`Before publishing:\n\n• ${issues.join('\n• ')}`, 'Publish anyway'))) return undefined;
+    return save(true);
+  };
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     save(false);
   });
-  $('#cms-save-publish')?.addEventListener('click', () => save(true));
+  $('#cms-save-publish')?.addEventListener('click', () => publish());
   form.addEventListener('keydown', (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       save(false);
     } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
-      save(true);
+      publish();
     }
   });
 
@@ -1463,7 +1550,7 @@ function wireWorkspace(sneeze, root, editors) {
     const live = payload.status === 'published' && !future;
     state.textContent = payload.status === 'published' ? (future ? 'Scheduled' : 'Published') : 'Draft';
     state.className = `cms-pill cms-pill--${payload.status === 'published' ? (future ? 'scheduled' : 'published') : 'draft'}`;
-    $('#cms-save-publish').textContent = live && current?.status === 'published' ? 'Save and update site' : (future ? 'Save and schedule' : 'Save and publish');
+    $('#cms-save-publish').textContent = live && current?.status === 'published' ? 'Update' : (future ? 'Schedule' : 'Publish');
 
     const scheduleNote = $('#cms-post-schedule-note');
     if (future) {
@@ -2694,6 +2781,105 @@ function createBodyEditor(root, editors, { pick, upload, change = () => {} }) {
       event.stopPropagation();
       upload(files, dropRange(event));
     }, true);
+    // Pasting a web address over selected text makes it a link.
+    quill.root.addEventListener('paste', (event) => {
+      const range = quill.getSelection();
+      const text = (event.clipboardData?.getData('text/plain') || '').trim();
+      if (range && range.length > 0 && /^https?:\/\/\S+$/i.test(text)) {
+        event.preventDefault();
+        event.stopPropagation();
+        quill.formatText(range.index, range.length, 'link', text, 'user');
+      }
+    }, true);
+
+    // Type "/" at the start of an empty line for a menu of blocks to insert.
+    const slashItems = [
+      ['Heading', 'heading 2', () => ['header', 2]],
+      ['Subheading', 'heading 3', () => ['header', 3]],
+      ['Quote', 'quote blockquote', () => ['blockquote', true]],
+      ['Code block', 'code', () => ['code-block', true]],
+      ['Bulleted list', 'list bullets', () => ['list', 'bullet']],
+      ['Numbered list', 'list numbers', () => ['list', 'ordered']],
+      ['Image', 'picture photo', null],
+    ];
+    const menu = document.createElement('div');
+    menu.className = 'cms-slash';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    host.style.position = 'relative';
+    host.appendChild(menu);
+    let slashAt = -1;
+    let slashPick = 0;
+    let slashList = [];
+    const closeSlash = () => {
+      menu.hidden = true;
+      slashAt = -1;
+    };
+    const drawSlash = () => {
+      menu.innerHTML = slashList.map(([label], i) => `<button type="button" role="option" class="${i === slashPick ? 'is-active' : ''}" data-slash="${i}">${label}</button>`).join('');
+    };
+    const runSlash = (index) => {
+      const entry = slashList[index];
+      if (!entry || slashAt < 0) return;
+      const sel = quill.getSelection();
+      const end = sel ? sel.index : slashAt + 1;
+      quill.deleteText(slashAt, end - slashAt, 'user');
+      const at = slashAt;
+      closeSlash();
+      if (entry[2] === null) {
+        lastRange = { index: at, length: 0 };
+        pick();
+      } else {
+        const [format, value] = entry[2]();
+        quill.formatLine(at, 1, format, value, 'user');
+        quill.setSelection(at, 0);
+      }
+    };
+    quill.on('text-change', (delta, old, source) => {
+      if (source !== 'user') return;
+      const sel = quill.getSelection();
+      if (!sel) return closeSlash();
+      const [line, offset] = quill.getLine(sel.index);
+      const text = line ? line.domNode.textContent : '';
+      const m = /^\/([a-z ]*)$/i.exec(text);
+      if (!m || offset !== text.length) return closeSlash();
+      slashAt = sel.index - offset;
+      const query = m[1].toLowerCase().trim();
+      slashList = slashItems.filter(([label, words]) => !query || label.toLowerCase().includes(query) || words.includes(query));
+      if (!slashList.length) return closeSlash();
+      slashPick = Math.min(slashPick, slashList.length - 1);
+      const bounds = quill.getBounds(sel.index);
+      menu.style.top = `${bounds.bottom + 4}px`;
+      menu.style.left = `${Math.max(bounds.left, 0)}px`;
+      menu.hidden = false;
+      drawSlash();
+      return undefined;
+    });
+    quill.root.addEventListener('keydown', (event) => {
+      if (menu.hidden) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        slashPick = (slashPick + (event.key === 'ArrowDown' ? 1 : slashList.length - 1)) % slashList.length;
+        drawSlash();
+      } else if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        runSlash(slashPick);
+      } else if (event.key === 'Escape') {
+        event.stopPropagation();
+        closeSlash();
+      }
+    }, true);
+    menu.addEventListener('mousedown', (event) => {
+      const item = event.target.closest('[data-slash]');
+      if (!item) return;
+      event.preventDefault();
+      runSlash(Number(item.dataset.slash));
+    });
+    quill.on('selection-change', (range) => {
+      if (!range) closeSlash();
+    });
+
     const read = () => (typeof quill.getSemanticHTML === 'function' ? quill.getSemanticHTML() : quill.root.innerHTML);
     return {
       quill,
