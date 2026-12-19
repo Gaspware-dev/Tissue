@@ -526,3 +526,25 @@ button.cms-table__title:hover { text-decoration: underline; }
 .cms-settings__group legend { font-weight: 600; padding: 0 .4rem; }
 .cms-settings .contact-form__field { margin-bottom: .75rem; }
 .cms-settings input[type="text"], .cms-settings input[type="password"] { width: 100%; }
+
+/* Studio header logo. "light" art is for light backgrounds, "dark" for dark. */
+.cms-brand {
+  height: 32px;
+  margin: 0 0 12px;
+  background: url("img/logo-light.svg") left center / contain no-repeat;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cms-brand { background-image: url("img/logo-dark.svg"); }
+}
+:root[data-theme="dark"] .cms-brand,
+[data-theme="dark"] .cms-brand { background-image: url("img/logo-dark.svg"); }
+.cms-subside { margin-top: .5rem; } .cms-subside > summary { cursor: pointer; color: var(--color-muted); font-size: .9rem; padding: .35rem 0; }
+
+.cms-editor__layout.no-side { grid-template-columns: minmax(0, 1fr); }
+.cms-editor__layout.no-side .cms-editor__main { max-width: 52rem; margin-inline: auto; width: 100%; }
+.cms-presets { display: flex; flex-wrap: wrap; gap: .35rem; margin: .35rem 0; }
+.cms-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-top: .35rem; }
+.cms-slash { position: absolute; z-index: 20; min-width: 12rem; display: grid; padding: .25rem; background: var(--color-surface, #fff); border: 1px solid var(--color-border, #ccc); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15); }
+.cms-slash[hidden] { display: none; }
+.cms-slash button { text-align: left; padding: .4rem .6rem; border: 0; background: none; border-radius: 6px; cursor: pointer; color: inherit; font: inherit; }
+.cms-slash button.is-active, .cms-slash button:hover { background: rgba(127,127,127,.18); }

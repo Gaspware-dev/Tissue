@@ -1,6 +1,6 @@
 # CMS reference
 
-A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 6 (manifest `"api": 6`, see [Plugin-API-v6](https://github.com/Gaspware-dev/sneeze/wiki/Plugin-API-v6)) and talks to the host only through `PluginApi`. Since 3.0 every post is a real Sneeze page of the plugin's own kind, `cms.post`.
+A Sneeze plugin for blog posts, a remote JSON cache, and static publish to `posts/`, `posts.html`, tag and category pages, feeds, and `sitemap.xml`. It is written for Plugin API 9 (manifest `"api": 9`, see [PLUGIN-API.md](https://github.com/Gaspware-dev/sneeze/blob/work/docs/PLUGIN-API.md)) and talks to the host only through `PluginApi`. Since 3.0 every post is a real Sneeze page of the plugin's own kind, `cms.post`.
 
 ## Install
 
@@ -8,7 +8,7 @@ Zip this directory so `plugin.json` sits at the archive root, then upload that z
 
 You can also copy this directory to `sneeze/data/plugins/cms` and enable it there. The copy lives under `data/plugins`, so Update Sneeze leaves it in place.
 
-The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 6. It has no Composer dependencies. Version 2.2.1 is the last one for API 5 hosts, and 1.3 the last one for API 1 hosts.
+The plugin needs PHP 8.2 or newer and a Sneeze that speaks Plugin API 9 (Sneeze `work` branch, 2.1.5 or newer). It has no Composer dependencies. Version 3.0.0 is the last one for API 6 hosts, 2.2.1 for API 5, and 1.3 the last one for API 1 hosts.
 
 ### Upgrading from 2.x
 
@@ -42,6 +42,8 @@ The Posts tab lists every post in a table with its status, categories and tags, 
 **Autosave.** Edits that are not saved yet are kept in this browser a second after you stop typing, per post. Open the post again, even after closing the studio, and the editor offers to restore them. Saving clears them.
 
 **History, comments and review.** A post is a page, so it has Sneeze's version history: every save checkpoints the page, and **Version history** in the sidebar opens the studio's history panel, where you compare and restore versions. **Comments** and **Review** open the studio's comment thread and review panel for the post. With review before publishing on (Settings), a post needs an admin's approval before it goes live, from the editor, the canvas or the scheduler. Restoring a version brings back the title, body and SEO fields; the post fields in page meta (tags, excerpt and so on) are not part of Sneeze's versions.
+
+**Writing.** The settings sidebar starts closed (the **Settings** button opens it; the choice is remembered). Empty excerpt, featured image and author fill themselves in; typing overrides. Type `/` on an empty line for a menu of blocks, paste a web address over selected text to link it, and use the date shortcuts (Now, Tomorrow, Next Monday). **Publish** warns about missing alt text, categories and over-long SEO fields, and lets you publish anyway.
 
 **Focus mode and shortcuts.** **Focus** hides the studio around the editor (Esc leaves). The command palette (Ctrl/Cmd+K) has **New post** (Ctrl/Cmd+Alt+N), **Save and publish this post** (Ctrl/Cmd+Alt+P), **Focus mode** (Ctrl/Cmd+Alt+F) and **All posts**.
 
@@ -168,7 +170,7 @@ Everything here is optional and off by default. Accounts and keys are set on the
 
 Each post is a Sneeze page, so Sneeze writes `posts/{file}.html` when it publishes the page. Publish posts republishes every live post page, takes drafts and scheduled posts off the site, then writes `posts/index.json`, `posts.html`, the `posts/index.html` redirect, `feed.xml`, and the tag and category pages and feeds, and rewrites `sitemap.xml`. Publishing the whole site or a single post page does the same.
 
-The plugin does not own `sitemap.xml`. Sneeze lists the post pages itself; the plugin adds `posts.html` and the tag and category pages through the `sitemap.urls` filter and removes draft and scheduled post pages, so every sitemap Sneeze writes keeps the posts and leaves unpublished ones out.
+The plugin does not own `sitemap.xml`. Sneeze lists the post pages itself; `posts.html` and the tag and category pages come from `generatedPages()` (Sneeze adds them to the sitemap, search, llms.txt, Publish all and deploys, and deletes them when they are no longer listed), the plugin adds hand-made files in `posts/` through the `sitemap.urls` filter and removes draft and scheduled post pages, so every sitemap Sneeze writes keeps the posts and leaves unpublished ones out.
 
 Drafts and scheduled posts stay out of the built-in cache and out of the static files. When a post is deleted, set back to draft, or rescheduled, the next publish replaces its file with a small redirect to `posts.html`, so old links and bookmarks still land somewhere. A tag or category with no posts left gets the same redirect, and its feed is removed. The CMS keeps a list of every file it has written (the `written_paths` option), and only ever turns those into redirects.
 
@@ -176,7 +178,7 @@ Post pages are in Sneeze’s own site search (`search-index.json`) and in `llms.
 
 `feed.xml` and the tag and category feeds are RSS rendered by Sneeze (`renderFeed()`), so other plugins can add entries through `feed.entries` (feed id `cms`, or `cms:posts/tag/{tag}.xml`).
 
-Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html`, the JSON, the feeds, the tag pages, the redirects, and every file in `posts/` through the `deploy.files` filter. Replacing an image in the media library republishes the posts that show it. Publishing, saving, trashing, restoring and deleting posts, bulk actions, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
+Deploys (Sneeze’s FTP, SFTP, S3, and Netlify targets) send `posts.html` and the tag pages (generated pages), the JSON, the feeds and the redirects (declared with `declareOutput()`), and every file in `posts/` (the `deploy.files` filter). Replacing an image in the media library republishes the posts that show it. Publishing, saving, trashing, restoring and deleting posts, bulk actions, and saving the design are written to the activity log as `cms.*`, with a one-line summary and, for an edited post, the fields that changed (before and after).
 
 ## Remote sources
 
@@ -198,6 +200,8 @@ The studio script `assets/cms.js` is a small loader that imports `assets/cms-app
 
 
 Posts: `pageKind()`, `createPage()`/`updatePage()` with `kind`, `slug_locked`, `body_html` and `meta`, `pageBody()`, `importCheckpoint()`, `archivePage()`/`restorePage()`/`deletePage()`, `publish()`, `rebuildPages()`, `redirect()`/`removeRedirect()`, `renderBlocks()` (the post body in the Post template), `job()`/`queue()`, and the hooks `publish.before`, `publish.finished`, `scheduler.run`, `dashboard.counts`. Studio: `dashboardPanel()`, `sideTab()`, `sneeze.editors`, `sneeze.studio.setFocusMode()`, `registerCommand({bind: true})`, `openHistory()`, `openComments()`, `openReview()`, `openPage()`, and the studio events `route`, `page` and `focus`.
+
+Block types ship in code: `registerBlockType()` stores them as `cms-<slug>` (read-only in the studio) and renders them at publish time with the same Mustache templates as before. A site that ran 3.0.0 keeps its blocks: the saved rows are adopted in place, so pages keep their ids. Tags and categories stay the posts' own fields and are mirrored into Sneeze's `tag` and `category` taxonomies, so a template can print `{{page.terms.tag}}`. The address of a post that is not live redirects to posts.html through `redirects.rules` (no stored rows). Structured data for posts and list pages is built with `jsonLd()`.
 
 Hand-made files in `posts/` are found with `listSiteFiles()` and read with `readSiteFile()`; the plugin never touches the site folder directly. Other calls: `writeSiteFile`, `removeSiteFile`, `refreshSiteFiles`, `compileDocument`, `renderFeed`, `audit` (with details), `media`, the media picker and upload in the studio, `pageField`, `pageSettingsPanel`, `pageMeta`, `setPageMeta`, `pagesWithMeta`, and the hooks `compile.context`, `compile.blocks`, `block.data`, `head.tags`, `page.saved`, `sitemap.urls`, `search.entries`, `llms.entries`, `media.replaced`, and `deploy.files`.
 

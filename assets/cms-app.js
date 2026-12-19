@@ -1,4 +1,10 @@
+let studioBridge = null;
+
+/** Sneeze's own confirmation dialog (API 7). */
+const askConfirm = (message, confirmLabel) => studioBridge.studio.confirm(message, confirmLabel ? { confirmLabel } : {});
+
 export default async function boot(sneeze) {
+  studioBridge = sneeze;
   const editors = studioEditors(sneeze);
   const workspace = document.getElementById('cms-workspace');
   if (workspace && workspace.dataset.booted !== '1') {
@@ -533,7 +539,7 @@ function wireWorkspace(sneeze, root, editors) {
       return;
     }
     const ids = [...selected];
-    if (action === 'purge' && !window.confirm(`Delete ${ids.length === 1 ? 'this post' : `these ${ids.length} posts`} for good? This cannot be undone.`)) return;
+    if (action === 'purge' && !(await askConfirm(`Delete ${ids.length === 1 ? 'this post' : `these ${ids.length} posts`} for good? This cannot be undone.`, 'Delete'))) return;
     try {
       const data = await call('posts/bulk', { method: 'POST', body: JSON.stringify({ ids, action, value }) });
       selected.clear();
@@ -583,7 +589,7 @@ function wireWorkspace(sneeze, root, editors) {
         await loadPosts();
         note(`Restored “${data.post?.title || ''}” as a draft`);
       } else if (purge) {
-        if (!window.confirm('Delete this post for good? This cannot be undone.')) return;
+        if (!(await askConfirm('Delete this post for good? This cannot be undone.', 'Delete'))) return;
         await call(`posts/trash?id=${encodeURIComponent(purge.dataset.purge)}`, { method: 'DELETE' });
         await loadTrash();
         await loadPosts();
@@ -611,7 +617,7 @@ function wireWorkspace(sneeze, root, editors) {
   };
 
   $('#cms-empty-trash')?.addEventListener('click', async () => {
-    if (!window.confirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`)) return;
+    if (!(await askConfirm(`Delete all ${trash.length} posts in the trash for good? This cannot be undone.`, 'Delete all'))) return;
     try {
       await call('posts/trash?all=1', { method: 'DELETE' });
       await loadTrash();
@@ -661,7 +667,7 @@ function wireWorkspace(sneeze, root, editors) {
     const id = Number($('#cms-post-id').value || 0);
     if (!id) return;
     const again = !!(current?.announced && current.announced[service]);
-    if (again && !window.confirm(`This post was already announced on ${current.announced[service]}. Post it again?`)) return;
+    if (again && !(await askConfirm(`This post was already announced on ${current.announced[service]}. Post it again?`, 'Post again'))) return;
     try {
       const data = await call('posts/announce', { method: 'POST', body: JSON.stringify({ id, services: [service], again }) });
       const result = data.results[service] || {};
@@ -767,28 +773,14 @@ function wireWorkspace(sneeze, root, editors) {
   });
   $('#cms-share-url')?.addEventListener('focus', (event) => event.target.select());
 
-  const download = (name, mime, data) => {
-    const blob = new Blob([data], { type: mime });
+  // API 9 routes answer with a real file download, so a plain link does the work.
+  const exportAs = (format) => {
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = name;
+    link.href = sneeze.url(`api/plugin/${sneeze.plugin.id}/posts/export?format=${format}`);
+    link.download = '';
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  };
-  const exportAs = async (format) => {
-    try {
-      const data = await call(`posts/export?format=${format}`);
-      if (data.base64) {
-        const bytes = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0));
-        download(data.filename, data.mime, bytes);
-      } else {
-        download(data.filename, data.mime, data.text);
-      }
-    } catch (error) {
-      note(error.message || 'Export failed', true);
-    }
   };
   $('#cms-export-json')?.addEventListener('click', () => exportAs('json'));
   $('#cms-export-markdown')?.addEventListener('click', () => exportAs('markdown'));
@@ -815,7 +807,7 @@ function wireWorkspace(sneeze, root, editors) {
 
   call('me').catch(() => ({}))
     .then((info) => import(new URL(`cms-orphans.js?v=${encodeURIComponent(info?.build || Date.now())}`, import.meta.url).href))
-    .then((module) => module.default({ root, call, note, loadPosts }))
+    .then((module) => module.default({ root, call, note, loadPosts, confirm: askConfirm }))
     .catch(() => {});
 
   // ------------------------------------------------- duplicate, templates, snippets, calendar
@@ -1112,14 +1104,35 @@ function wireWorkspace(sneeze, root, editors) {
   };
   const snapshot = () => JSON.stringify(formPayload());
 
+  // Fields left empty fill themselves in from the post; typing a value overrides them.
+  // autoExcerpt and firstImage mirror CmsPublish::autoExcerpt and ::firstImage.
+  const autoExcerpt = (html) => {
+    const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
+    doc.querySelectorAll('script,style').forEach((el) => el.remove());
+    const text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text.length <= 160) return text;
+    const cut = text.slice(0, 160);
+    const space = cut.lastIndexOf(' ');
+    return `${(space > 80 ? cut.slice(0, space) : cut).replace(/[ ,.;:!?-]+$/, '')}…`;
+  };
+  const firstImage = (html) => {
+    const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
+    for (const img of doc.querySelectorAll('img[src]')) {
+      const src = (img.getAttribute('src') || '').trim();
+      if (src && !/^data:/i.test(src)) return src;
+    }
+    return '';
+  };
+
   const fillPost = (post) => {
     $('#cms-post-id').value = post.id || '';
     titleInput.value = post.title || '';
     $('#cms-post-slug').value = post.slug || '';
     $('#cms-post-status').value = post.status || 'draft';
     body.set(post.body_editor ?? post.body_html ?? '');
-    $('#cms-post-excerpt').value = post.excerpt || '';
-    $('#cms-post-featured').value = post.featured_image || '';
+    const bodyHtml = post.body_html ?? '';
+    $('#cms-post-excerpt').value = post.excerpt && post.excerpt !== autoExcerpt(bodyHtml) ? post.excerpt : '';
+    $('#cms-post-featured').value = post.featured_image && post.featured_image !== firstImage(bodyHtml) ? post.featured_image : '';
     $('#cms-post-author-name').value = post.author_name || '';
     $('#cms-post-author-url').value = post.author_url || '';
     $('#cms-post-categories').value = (post.categories || []).join(', ');
@@ -1319,6 +1332,73 @@ function wireWorkspace(sneeze, root, editors) {
     });
   }
 
+  // The settings sidebar starts closed so writing is just title and text; the choice is remembered.
+  const sideToggle = $('#cms-toggle-side');
+  const sideBox = $('#cms-editor-side');
+  const layoutBox = form.querySelector('.cms-editor__layout');
+  const setSide = (open) => {
+    if (!sideBox || !layoutBox) return;
+    sideBox.hidden = !open;
+    layoutBox.classList.toggle('no-side', !open);
+    sideToggle?.setAttribute('aria-pressed', open ? 'true' : 'false');
+    try { localStorage.setItem('cms.sidebar', open ? '1' : '0'); } catch { /* private mode */ }
+  };
+  let sideOpen = false;
+  try { sideOpen = localStorage.getItem('cms.sidebar') === '1'; } catch { /* private mode */ }
+  setSide(sideOpen);
+  sideToggle?.addEventListener('click', () => setSide(sideBox.hidden));
+
+  // Date shortcuts next to the publish date.
+  form.querySelector('.cms-presets')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-preset]');
+    if (!button) return;
+    const at = new Date();
+    if (button.dataset.preset === 'clear') {
+      $('#cms-post-published-at').value = '';
+    } else {
+      if (button.dataset.preset === 'tomorrow') {
+        at.setDate(at.getDate() + 1);
+        at.setHours(8, 0, 0, 0);
+      } else if (button.dataset.preset === 'monday') {
+        at.setDate(at.getDate() + ((8 - at.getDay()) % 7 || 7));
+        at.setHours(8, 0, 0, 0);
+      }
+      const pad = (n) => String(n).padStart(2, '0');
+      $('#cms-post-published-at').value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    }
+    $('#cms-post-published-at').dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  // Tags and categories already used on other posts, one click away.
+  const tagBox = $('#cms-tag-suggest');
+  const suggestTerms = () => {
+    if (!tagBox) return;
+    const have = new Set($('#cms-post-tags').value.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean));
+    const counts = new Map();
+    posts.forEach((post) => (post.tags || []).forEach((tag) => {
+      if (!have.has(String(tag).toLowerCase())) counts.set(tag, (counts.get(tag) || 0) + 1);
+    }));
+    const top = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([tag]) => tag);
+    tagBox.hidden = !top.length;
+    tagBox.innerHTML = top.length ? `Used before: ${top.map((tag) => `<button type="button" class="btn btn--ghost btn--sm" data-add-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join(' ')}` : '';
+    const cats = new Map();
+    posts.forEach((post) => (post.categories || []).forEach((cat) => cats.set(cat, (cats.get(cat) || 0) + 1)));
+    const topCat = Array.from(cats.entries()).sort((a, b) => b[1] - a[1])[0];
+    $('#cms-post-categories').placeholder = topCat ? `Most used: ${topCat[0]}` : 'news, product';
+  };
+  tagBox?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-add-tag]');
+    if (!button) return;
+    const field = $('#cms-post-tags');
+    field.value = field.value.trim().replace(/,\s*$/, '');
+    field.value = field.value ? `${field.value}, ${button.dataset.addTag}` : button.dataset.addTag;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    suggestTerms();
+  });
+  $('#cms-post-tags')?.addEventListener('input', suggestTerms);
+  window.addEventListener('cms:open-post', () => setTimeout(suggestTerms, 0));
+  setTimeout(suggestTerms, 500);
+
   // Focus mode: the studio hides its sidebar, top bar and panels around the editor.
   const focusButton = $('#cms-focus-post');
   const setFocus = (on) => {
@@ -1348,7 +1428,7 @@ function wireWorkspace(sneeze, root, editors) {
       if (sneeze.studio.openWorkspace) sneeze.studio.openWorkspace(`plugin-${sneeze.plugin.id}-cms`);
     };
     command({ id: 'cms-new-post', label: 'New post', keywords: ['write', 'blog', 'cms'], shortcut: 'mod+alt+n', bind: true, run: () => { inWorkspace(); openEditor(0); } });
-    command({ id: 'cms-publish-post', label: 'Save and publish this post', keywords: ['cms'], shortcut: 'mod+alt+p', bind: true, run: () => { if (!form.hidden) save(true); } });
+    command({ id: 'cms-publish-post', label: 'Publish this post', keywords: ['cms'], shortcut: 'mod+alt+p', bind: true, run: () => { if (!form.hidden) publish(); } });
     command({ id: 'cms-focus', label: 'Focus mode for the post editor', keywords: ['distraction free', 'zen', 'cms'], shortcut: 'mod+alt+f', bind: true, run: () => { if (!form.hidden) setFocus(!sneeze.studio.isFocusMode()); } });
     command({ id: 'cms-posts', label: 'All posts', keywords: ['cms', 'blog'], run: () => { inWorkspace(); closeEditor(); } });
   }
@@ -1384,18 +1464,38 @@ function wireWorkspace(sneeze, root, editors) {
     }
   };
 
+  // Things worth a second look before the post goes live. Nothing blocks: the writer can publish anyway.
+  const readyIssues = (payload) => {
+    const issues = [];
+    const doc = new DOMParser().parseFromString(`<div>${payload.body_html || ''}</div>`, 'text/html');
+    const noAlt = Array.from(doc.querySelectorAll('img')).filter((img) => !(img.getAttribute('alt') || '').trim()).length;
+    if (!doc.body.textContent.trim() && !doc.querySelector('img,iframe,video')) issues.push('The post has no text.');
+    if (noAlt) issues.push(`${noAlt} ${noAlt === 1 ? 'image has' : 'images have'} no alt text.`);
+    if (!String(payload.categories || '').trim() && !String(payload.tags || '').trim()) issues.push('No category or tag.');
+    if ((payload.seo_title || '').length > 60) issues.push('The SEO title is over 60 characters.');
+    if ((payload.seo_description || '').length > 160) issues.push('The meta description is over 160 characters.');
+    return issues;
+  };
+  const publish = async () => {
+    const payload = formPayload();
+    if (!payload.title) return save(true);
+    const issues = readyIssues(payload);
+    if (issues.length && !(await askConfirm(`Before publishing:\n\n• ${issues.join('\n• ')}`, 'Publish anyway'))) return undefined;
+    return save(true);
+  };
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     save(false);
   });
-  $('#cms-save-publish')?.addEventListener('click', () => save(true));
+  $('#cms-save-publish')?.addEventListener('click', () => publish());
   form.addEventListener('keydown', (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       save(false);
     } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
-      save(true);
+      publish();
     }
   });
 
@@ -1450,7 +1550,7 @@ function wireWorkspace(sneeze, root, editors) {
     const live = payload.status === 'published' && !future;
     state.textContent = payload.status === 'published' ? (future ? 'Scheduled' : 'Published') : 'Draft';
     state.className = `cms-pill cms-pill--${payload.status === 'published' ? (future ? 'scheduled' : 'published') : 'draft'}`;
-    $('#cms-save-publish').textContent = live && current?.status === 'published' ? 'Save and update site' : (future ? 'Save and schedule' : 'Save and publish');
+    $('#cms-save-publish').textContent = live && current?.status === 'published' ? 'Update' : (future ? 'Schedule' : 'Publish');
 
     const scheduleNote = $('#cms-post-schedule-note');
     if (future) {
@@ -1498,9 +1598,18 @@ function wireWorkspace(sneeze, root, editors) {
     }
 
     $('#cms-clear-featured').hidden = !payload.featured_image;
+    const autoEx = autoExcerpt(payload.body_html);
+    const autoImg = firstImage(payload.body_html);
+    const effExcerpt = payload.excerpt || autoEx;
+    const effImage = payload.featured_image || autoImg;
+    $('#cms-post-excerpt').placeholder = autoEx || 'Filled in from the text when left empty';
+    $('#cms-post-featured').placeholder = autoImg || 'Uses the first image in the text when left empty';
+    $('#cms-post-seo-title').placeholder = payload.title || 'Defaults to the title';
+    $('#cms-post-seo-description').placeholder = effExcerpt || 'Defaults to the excerpt';
+    $('#cms-post-og-image').placeholder = effImage || 'Defaults to the featured image';
     $('#cms-snippet-title').textContent = payload.seo_title || payload.title || 'Title';
     $('#cms-snippet-url').textContent = current?.address || `${postsBase()}posts/…`;
-    $('#cms-snippet-desc').textContent = payload.seo_description || payload.excerpt || 'Add an excerpt or a meta description to choose what search engines show here.';
+    $('#cms-snippet-desc').textContent = payload.seo_description || effExcerpt || 'Add an excerpt or a meta description to choose what search engines show here.';
     root.querySelectorAll('[data-cms-count]').forEach((el) => {
       const field = $(`#${el.dataset.cmsCount}`);
       const length = (field?.value || '').length;
@@ -1695,7 +1804,7 @@ function wireWorkspace(sneeze, root, editors) {
   $('#cms-source-delete')?.addEventListener('click', async () => {
     const id = $('#cms-source-id').value;
     if (!id) return;
-    if (!window.confirm('Delete this source?')) return;
+    if (!(await askConfirm('Delete this source?', 'Delete'))) return;
     try {
       await call(`sources?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
       $('#cms-source-form').reset();
@@ -1763,6 +1872,15 @@ function wireWorkspace(sneeze, root, editors) {
     }
     return legacyPick();
   };
+  // API 9: choose several library images at once (null when the dialog is closed).
+  const pickImages = async () => {
+    if (typeof sneeze.studio?.pickMedia === 'function') {
+      const items = await sneeze.studio.pickMedia({ type: 'image', multiple: true, max: 30 });
+      return Array.isArray(items) ? items : items ? [items] : [];
+    }
+    const item = await legacyPick();
+    return item ? [item] : [];
+  };
 
   const uploadImages = async (files) => {
     const images = Array.from(files || []).filter((file) => file.type.startsWith('image/'));
@@ -1791,8 +1909,8 @@ function wireWorkspace(sneeze, root, editors) {
   const insertFromLibrary = async () => {
     const range = body.range();
     try {
-      const item = await pickImage();
-      if (item) body.insertImages([item], range);
+      const items = await pickImages();
+      if (items.length) body.insertImages(items, range);
     } catch (error) {
       note(error.message || 'Media unavailable', true);
     }
@@ -2329,7 +2447,7 @@ function wireDesign(root, call, note, editors) {
   });
   root.querySelector('#cms-design-reset').addEventListener('click', async () => {
     const label = kind === 'post' ? 'Post page' : 'post list';
-    if (!window.confirm(`Replace the ${label} template with the default? Your code changes to it are lost.`)) return;
+    if (!(await askConfirm(`Replace the ${label} template with the default? Your code changes to it are lost.`, 'Replace'))) return;
     try {
       const data = await call('design/template', { method: 'POST', body: JSON.stringify({ kind, reset: true }) });
       const keepOptions = dirty.options ? { ...options } : null;
@@ -2663,6 +2781,105 @@ function createBodyEditor(root, editors, { pick, upload, change = () => {} }) {
       event.stopPropagation();
       upload(files, dropRange(event));
     }, true);
+    // Pasting a web address over selected text makes it a link.
+    quill.root.addEventListener('paste', (event) => {
+      const range = quill.getSelection();
+      const text = (event.clipboardData?.getData('text/plain') || '').trim();
+      if (range && range.length > 0 && /^https?:\/\/\S+$/i.test(text)) {
+        event.preventDefault();
+        event.stopPropagation();
+        quill.formatText(range.index, range.length, 'link', text, 'user');
+      }
+    }, true);
+
+    // Type "/" at the start of an empty line for a menu of blocks to insert.
+    const slashItems = [
+      ['Heading', 'heading 2', () => ['header', 2]],
+      ['Subheading', 'heading 3', () => ['header', 3]],
+      ['Quote', 'quote blockquote', () => ['blockquote', true]],
+      ['Code block', 'code', () => ['code-block', true]],
+      ['Bulleted list', 'list bullets', () => ['list', 'bullet']],
+      ['Numbered list', 'list numbers', () => ['list', 'ordered']],
+      ['Image', 'picture photo', null],
+    ];
+    const menu = document.createElement('div');
+    menu.className = 'cms-slash';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    host.style.position = 'relative';
+    host.appendChild(menu);
+    let slashAt = -1;
+    let slashPick = 0;
+    let slashList = [];
+    const closeSlash = () => {
+      menu.hidden = true;
+      slashAt = -1;
+    };
+    const drawSlash = () => {
+      menu.innerHTML = slashList.map(([label], i) => `<button type="button" role="option" class="${i === slashPick ? 'is-active' : ''}" data-slash="${i}">${label}</button>`).join('');
+    };
+    const runSlash = (index) => {
+      const entry = slashList[index];
+      if (!entry || slashAt < 0) return;
+      const sel = quill.getSelection();
+      const end = sel ? sel.index : slashAt + 1;
+      quill.deleteText(slashAt, end - slashAt, 'user');
+      const at = slashAt;
+      closeSlash();
+      if (entry[2] === null) {
+        lastRange = { index: at, length: 0 };
+        pick();
+      } else {
+        const [format, value] = entry[2]();
+        quill.formatLine(at, 1, format, value, 'user');
+        quill.setSelection(at, 0);
+      }
+    };
+    quill.on('text-change', (delta, old, source) => {
+      if (source !== 'user') return;
+      const sel = quill.getSelection();
+      if (!sel) return closeSlash();
+      const [line, offset] = quill.getLine(sel.index);
+      const text = line ? line.domNode.textContent : '';
+      const m = /^\/([a-z ]*)$/i.exec(text);
+      if (!m || offset !== text.length) return closeSlash();
+      slashAt = sel.index - offset;
+      const query = m[1].toLowerCase().trim();
+      slashList = slashItems.filter(([label, words]) => !query || label.toLowerCase().includes(query) || words.includes(query));
+      if (!slashList.length) return closeSlash();
+      slashPick = Math.min(slashPick, slashList.length - 1);
+      const bounds = quill.getBounds(sel.index);
+      menu.style.top = `${bounds.bottom + 4}px`;
+      menu.style.left = `${Math.max(bounds.left, 0)}px`;
+      menu.hidden = false;
+      drawSlash();
+      return undefined;
+    });
+    quill.root.addEventListener('keydown', (event) => {
+      if (menu.hidden) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        slashPick = (slashPick + (event.key === 'ArrowDown' ? 1 : slashList.length - 1)) % slashList.length;
+        drawSlash();
+      } else if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        runSlash(slashPick);
+      } else if (event.key === 'Escape') {
+        event.stopPropagation();
+        closeSlash();
+      }
+    }, true);
+    menu.addEventListener('mousedown', (event) => {
+      const item = event.target.closest('[data-slash]');
+      if (!item) return;
+      event.preventDefault();
+      runSlash(Number(item.dataset.slash));
+    });
+    quill.on('selection-change', (range) => {
+      if (!range) closeSlash();
+    });
+
     const read = () => (typeof quill.getSemanticHTML === 'function' ? quill.getSemanticHTML() : quill.root.innerHTML);
     return {
       quill,

@@ -17,6 +17,18 @@ class CmsPublish
     public const POSTS_PREFIX = 'posts/';
 
     /**
+     * Menu destinations Sneeze's navDestination() should offer: the blog index. Tag, category
+     * and author lists are query strings on it, and the slug is the same in every language,
+     * so there is one entry and no per-language ones.
+     *
+     * @return list<array{id: string, label: string, url: string, auto: bool}>
+     */
+    public static function navDestinations(): array
+    {
+        return [['id' => 'blog', 'label' => 'Blog', 'url' => self::INDEX_PATH, 'auto' => false]];
+    }
+
+    /**
      * File name (without .html) of a post under posts/. Posts published before file names
      * were stored keep their slug, so old links still work.
      *
@@ -493,6 +505,32 @@ HTML;
         return trim((string) preg_replace('/\s+/u', ' ', $text));
     }
 
+    /** Excerpt made from a body when none is written: plain text cut at a word within 160 characters. Mirrored by autoExcerpt() in cms-app.js. */
+    public static function autoExcerpt(string $html): string
+    {
+        $text = self::plainText(['body_html' => $html]);
+        if (mb_strlen($text) <= 160) {
+            return $text;
+        }
+        $cut = mb_substr($text, 0, 160);
+        $space = mb_strrpos($cut, ' ');
+        return rtrim($space !== false && $space > 80 ? mb_substr($cut, 0, $space) : $cut, " ,.;:!?-") . '…';
+    }
+
+    /** Source of the first image in a body, or '' (data: URLs are skipped). */
+    public static function firstImage(string $html): string
+    {
+        if (preg_match_all('/<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/i', $html, $m, PREG_SET_ORDER)) {
+            foreach ($m as $hit) {
+                $src = html_entity_decode(trim((string) ($hit[1] !== '' ? $hit[1] : ($hit[2] ?? ''))), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                if ($src !== '' && !str_starts_with(strtolower($src), 'data:')) {
+                    return $src;
+                }
+            }
+        }
+        return '';
+    }
+
     /** A stored date as ISO 8601 for <time datetime>, or '' when it cannot be read. */
     public static function isoDate(string $value): string
     {
@@ -908,56 +946,37 @@ CSS;
     }
 
     /**
+     * The JSON-LD node of a post: BlogPosting input for PluginApi::jsonLd().
+     *
      * @param array<string, mixed> $post
+     * @return array<string, mixed>
      */
-    public static function postJsonLd(array $post, string $canonical, string $image, string $siteTitle): string
+    public static function postJsonLdData(array $post, string $canonical, string $image, string $siteTitle): array
     {
         $description = trim((string) ($post['seo_description'] ?? ''));
         if ($description === '') {
             $description = trim((string) ($post['excerpt'] ?? ''));
         }
         $author = trim((string) ($post['author_name'] ?? ''));
-        if ($author === '') {
-            $author = $siteTitle;
-        }
-        $data = [
-            '@context' => 'https://schema.org',
-            '@type' => 'BlogPosting',
-            'headline' => (string) ($post['title'] ?? ''),
+        return [
+            'title' => (string) ($post['title'] ?? ''),
             'description' => $description,
-            'datePublished' => $post['published_at'] ?? $post['created_at'] ?? null,
-            'dateModified' => $post['updated_at'] ?? $post['published_at'] ?? null,
-            'mainEntityOfPage' => [
-                '@type' => 'WebPage',
-                '@id' => $canonical,
-            ],
-            'author' => [
-                '@type' => 'Person',
-                'name' => $author,
-            ],
+            'published' => (string) ($post['published_at'] ?? $post['created_at'] ?? ''),
+            'modified' => (string) ($post['updated_at'] ?? $post['published_at'] ?? ''),
+            'url' => $canonical,
+            'author' => ['name' => $author !== '' ? $author : $siteTitle, 'url' => trim((string) ($post['author_url'] ?? ''))],
+            'image' => $image,
         ];
-        $authorUrl = trim((string) ($post['author_url'] ?? ''));
-        if ($authorUrl !== '') {
-            $data['author']['url'] = $authorUrl;
-        }
-        if ($image !== '') {
-            $data['image'] = [$image];
-        }
-        $tags = is_array($post['tags'] ?? null) ? $post['tags'] : [];
-        if ($tags !== []) {
-            $data['keywords'] = implode(', ', array_map('strval', $tags));
-        }
-        return self::json($data);
     }
 
-    public static function collectionJsonLd(string $name, string $url): string
+    /** A JSON-LD node as the text of a script element: no raw "<", so it cannot close the tag. */
+    public static function jsonLdText(array $node, array $post = []): string
     {
-        return self::json([
-            '@context' => 'https://schema.org',
-            '@type' => 'CollectionPage',
-            'name' => $name,
-            'url' => $url,
-        ]);
+        $tags = is_array($post['tags'] ?? null) ? $post['tags'] : [];
+        if ($tags !== [] && ($node['@type'] ?? '') === 'BlogPosting') {
+            $node['keywords'] = implode(', ', array_map('strval', $tags));
+        }
+        return self::json($node);
     }
 
     /**

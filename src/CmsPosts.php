@@ -66,31 +66,46 @@ final class CmsPosts
         $this->live = null;
         $this->trashed = null;
         $this->bodies = [];
+        $this->records = [];
     }
 
     /** @return list<array<string, mixed>> posts that are not in the trash */
     public function posts(): array
     {
         $this->load();
-        return array_map(fn (array $page): array => $this->record($page), $this->live ?? []);
+        return array_map(fn (array $page): array => $this->cached($page), $this->live ?? []);
     }
 
     /** @return list<array<string, mixed>> posts in the trash, each with trashed_at */
     public function trash(): array
     {
         $this->load();
-        return array_map(fn (array $page): array => $this->record($page), $this->trashed ?? []);
+        return array_map(fn (array $page): array => $this->cached($page), $this->trashed ?? []);
     }
 
     /** @return array<string, mixed>|null one post, in the trash or not */
     public function find(int $id): ?array
     {
-        foreach ([...$this->posts(), ...$this->trash()] as $post) {
-            if ((int) $post['id'] === $id) {
-                return $post;
+        $this->load();
+        foreach ([...($this->live ?? []), ...($this->trashed ?? [])] as $page) {
+            if ((int) $page['id'] === $id) {
+                return $this->cached($page);
             }
         }
         return null;
+    }
+
+    /** @var array<int, array<string, mixed>> records built this request, by page id */
+    private array $records = [];
+
+    /**
+     * @param array<string, mixed> $page
+     * @return array<string, mixed>
+     */
+    private function cached(array $page): array
+    {
+        $id = (int) $page['id'];
+        return $this->records[$id] ??= $this->record($page);
     }
 
     private function load(): void

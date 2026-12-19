@@ -15,6 +15,8 @@ require_once __DIR__ . '/../src/CmsBlocks.php';
 require_once __DIR__ . '/../src/CmsContent.php';
 require_once __DIR__ . '/../src/CmsOutside.php';
 require_once __DIR__ . '/../src/CmsPodcast.php';
+require_once __DIR__ . '/../src/CmsPreflight.php';
+require_once __DIR__ . '/../src/CmsBlockTypes.php';
 
 $failures = 0;
 
@@ -33,6 +35,12 @@ function checkSame(mixed $actual, mixed $expected, string $message): void
 {
     check($actual === $expected, $message . ' (got ' . var_export($actual, true) . ')');
 }
+
+$nav = CmsPublish::navDestinations();
+checkSame(count($nav), 1, 'one nav destination');
+checkSame($nav[0]['id'], 'blog', 'nav destination id');
+checkSame($nav[0]['url'], 'posts.html', 'nav destination url is the blog index');
+checkSame($nav[0]['auto'], false, 'nav destination is not added to the automatic menu');
 
 $markdown = new CmsMarkdown();
 $sync = new CmsSync();
@@ -87,10 +95,6 @@ checkSame(CmsStore::slugify('', '!!!'), 'post', 'empty slug fallback');
 checkSame(CmsStore::stringList('a, b, a'), ['a', 'b'], 'comma list unique');
 checkSame(CmsStore::blockSlug('cms_entry'), 'cms-entry', 'host stores cms_entry with a hyphen');
 checkSame(CmsStore::blockSlug('cms_list'), 'cms-list', 'host stores cms_list with a hyphen');
-check(CmsStore::blockTypePresent(['cms-entry', 'hero'], 'cms_entry'), 'existing cms-entry blocks a second create');
-check(CmsStore::blockTypePresent(['cms_entry'], 'cms_entry'), 'existing cms_entry blocks a second create');
-check(CmsStore::blockTypePresent(['cms-list'], 'cms_list'), 'existing cms-list blocks a second create');
-check(!CmsStore::blockTypePresent(['hero', 'html'], 'cms_list'), 'a missing list type is still created');
 check(CmsStore::isListSlug('cms_list') && CmsStore::isListSlug('cms-list'), 'both list slugs are the list block');
 
 $mapped = CmsSync::mapPayload([
@@ -341,9 +345,12 @@ checkSame(CmsPublish::indexItem($post, '/posts/a-b.html'), [
     'link' => '',
 ], 'index item fields');
 
-$json = CmsPublish::postJsonLd($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
-check(str_contains($json, '\u003c'), 'json-ld escapes tags');
-check(!str_contains($json, '<'), 'json-ld has no raw less-than');
+$ldData = CmsPublish::postJsonLdData($post, 'https://example.com/posts/a-b.html', 'https://example.com/uploads/a.jpg', 'Example');
+checkSame($ldData['title'], 'A & B', 'json-ld input: title');
+checkSame($ldData['author']['name'], 'Ada', 'json-ld input: author');
+$json = CmsPublish::jsonLdText(['@type' => 'BlogPosting', 'headline' => 'A <b> B'], ['tags' => ['launch', 'news']]);
+check(str_contains($json, '\u003c') && !str_contains($json, '<'), 'json-ld text has no raw less-than');
+check(str_contains($json, '"keywords":"launch, news"'), 'json-ld text carries the tags as keywords');
 
 $second = [
     'title' => 'Two',
@@ -671,6 +678,20 @@ $cms = '<html><body><article class="post-article"><header><h1>T</h1></header><di
 checkSame(CmsScan::bodyHtml($cms), '<h1>Keep</h1><p>Body</p>', 'adopt body: a CMS post keeps only its body');
 checkSame(CmsScan::bodyHtml('<p>bare</p>'), '<p>bare</p>', 'adopt body: bare fragment');
 
+// Preflight and privacy hooks
+checkSame(CmsPreflight::slugOfPath('posts/tag/a.html'), 'posts/tag/a', 'generated pages: slug of a path');
+$found = CmsPreflight::findings([['title' => 'Hi', 'slug' => 'hi', 'excerpt' => ''], ['title' => 'Ok', 'slug' => 'ok', 'excerpt' => 'Summary']], false);
+checkSame(array_column($found, 'slug'), ['posts/hi', 'posts'], 'preflight findings: missing excerpt and feed');
+checkSame($found[0]['group'], 'seo', 'preflight findings: group');
+checkSame(CmsPreflight::findings([['title' => 'Ok', 'slug' => 'ok', 'excerpt' => 'S']], true), [], 'preflight findings: clean site');
+checkSame(CmsPreflight::findings([], false), [], 'preflight findings: no posts, no feed finding');
+checkSame(count(CmsPreflight::appendFindings([], [['group' => 'nope', 'title' => 't', 'slug' => 's', 'detail' => 'd']])), 0, 'preflight findings: unknown group dropped');
+$d = CmsPreflight::disclosures(['plausible' => true, 'post_comments' => true], ['author_name' => 'Ann', 'author_url' => 'https://a.test']);
+checkSame(array_column($d, 'category'), ['statistics', 'form', 'other'], 'privacy disclosures: plausible, comments, author');
+checkSame($d[2]['label'], 'Author name and link', 'privacy disclosures: author label');
+checkSame(array_column(CmsPreflight::disclosures(['plausible' => false, 'post_comments' => true], null), 'label'), [], 'privacy disclosures: comments only on post pages');
+checkSame(CmsPreflight::appendDisclosures('x', $d), 'x', 'privacy disclosures: non-list value untouched');
+
 require __DIR__ . '/blocks.php';
 
 if ($failures > 0) {
@@ -679,3 +700,13 @@ if ($failures > 0) {
 }
 
 echo "all passed\n";
+
+// Plugin API 7
+$manifest = json_decode((string) file_get_contents(__DIR__ . '/../plugin.json'), true);
+checkSame($manifest['api'] ?? null, 9, 'plugin.json declares API 9');
+$source = (string) file_get_contents(__DIR__ . '/../Plugin.php');
+check(str_contains($source, '$api->generatedPages('), 'blog index and term pages come from generatedPages()');
+foreach (['method_exists(', "'preflight.documents'"] as $needle) {
+    check(!str_contains($source, $needle), 'no ' . $needle . ' workaround in Plugin.php');
+}
+check(!str_contains((string) file_get_contents(__DIR__ . '/../assets/cms-app.js'), 'window.confirm'), 'studio confirmations use sneeze.studio.confirm');

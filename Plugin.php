@@ -12,6 +12,7 @@ require_once __DIR__ . '/src/CmsLegacyTemplates.php';
 require_once __DIR__ . '/src/CmsScan.php';
 require_once __DIR__ . '/src/CmsTissueBlocks.php';
 require_once __DIR__ . '/src/CmsTissueBlockDefs.php';
+require_once __DIR__ . '/src/CmsBlockTypes.php';
 require_once __DIR__ . '/src/CmsBlocks.php';
 require_once __DIR__ . '/src/CmsContent.php';
 require_once __DIR__ . '/src/CmsImport.php';
@@ -20,6 +21,7 @@ require_once __DIR__ . '/src/CmsPodcast.php';
 require_once __DIR__ . '/src/CmsOutsideTrait.php';
 require_once __DIR__ . '/src/CmsOrphansTrait.php';
 require_once __DIR__ . '/src/CmsPosts.php';
+require_once __DIR__ . '/src/CmsPreflight.php';
 require_once __DIR__ . '/src/CmsMigrate.php';
 
 class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
@@ -38,11 +40,17 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $store = new CmsStore($api);
         $store->ensureBuiltin();
         $this->ensureTemplate($api);
-        $this->ensureBlockTypes($api);
+        $this->registerBlockTypes($api);
         CmsPosts::register($api, $this->postTemplateId($api));
         $this->registerRoutes($api);
         $this->registerPostKind($api);
+        $this->registerNavDestinations($api);
         $this->registerOutside($api);
+        $this->registerPreflight($api);
+        $this->registerGenerated($api);
+        $this->backfillTerms($api);
+        $this->dropStoredRedirects($api);
+        $api->filter('redirects.rules', fn (mixed $value): mixed => $this->retiredPostRedirects($api, $value));
 
         $api->filter('compile.blocks', function (mixed $value, array $context) use ($api): mixed {
             unset($context);
@@ -50,8 +58,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 return $value;
             }
             $value = CmsSync::overlay($value, (new CmsStore($api))->entries());
-            // Hosts without the block.data hook get the dynamic blocks' data here instead.
-            return self::extended($api) ? $value : $this->fillDynamicBlocks($api, $value);
+            return $value;
         });
 
         // Sneeze's site importer offers each blog post here (hosts without the hook never call it).
@@ -105,14 +112,18 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
         });
 
-        // Sneeze's scheduler publishes scheduled posts (they are pages with publish_at). Publishing
-        // fires publish.finished; this catches runs that only unpublished, and empties the trash.
-        $api->on('scheduler.run', function (array $context) use ($api): void {
-            $this->resetCaches();
-            $unpublished = array_map('intval', (array) ($context['unpublished'] ?? []));
-            if ($unpublished !== [] && array_intersect($unpublished, $this->postIds($api)) !== []) {
+        // Sneeze's scheduler publishes scheduled posts (they are pages with publish_at) and fires
+        // publish.finished for them. A post it takes down fires scheduler.unpublished instead.
+        $onScheduled = function (array $context) use ($api): void {
+            if (in_array((int) ($context['page_id'] ?? 0), $this->postIds($api), true)) {
+                $this->resetCaches();
                 $this->syncPublication($api);
             }
+        };
+        $api->on('scheduler.published', $onScheduled);
+        $api->on('scheduler.unpublished', $onScheduled);
+        $api->on('scheduler.run', function () use ($api): void {
+            $this->resetCaches();
             $this->purgeExpiredTrash($api, new CmsStore($api));
         });
 
@@ -155,22 +166,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->registerExtended($api);
     }
 
-    /**
-     * True when the host has the additions made to Plugin API 5 after its first release (page
-     * fields, block.data, head.tags, renderFeed, rebuildPages, and so on). Earlier API 5 hosts
-     * still run everything else.
-     */
-    private static function extended(PluginApi $api): bool
-    {
-        return method_exists($api, 'pageField') && method_exists($api, 'rebuildPages');
-    }
-
     /** Page fields, the page settings panel, the posts/ prefix, and the hooks of the newer API 5. */
     private function registerExtended(PluginApi $api): void
     {
-        if (!self::extended($api)) {
-            return;
-        }
         $api->pageField(['key' => 'list_as_post', 'label' => 'List on posts.html', 'type' => 'checkbox', 'help' => 'Show this page with the posts: on posts.html, in the feeds, and on tag and category pages.']);
         $api->pageField(['key' => 'author', 'label' => 'Post author', 'type' => 'text']);
         $api->pageField(['key' => 'post_date', 'label' => 'Post date', 'type' => 'date', 'help' => 'Shown and sorted by. Empty uses the date the page was published.']);
@@ -192,12 +190,12 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             // Another plugin owns it. Publishing still works; the CMS just cannot keep pages out.
         }
 
-        $api->filter('block.data', function (mixed $value, array $context) use ($api): mixed {
-            $kind = CmsBlocks::kind((string) ($context['block']['slug'] ?? ''));
-            if ($kind === null || !is_array($value)) {
-                return $value;
+        // A post that is gone has no terms left.
+        $api->on('page.deleted', function (array $context) use ($api): void {
+            $id = (int) ($context['page_id'] ?? 0);
+            if ($id > 0) {
+                $this->syncTerms($api, $id, true);
             }
-            return $this->dynamicBlockData($api, $kind, $value, is_array($context['page'] ?? null) ? $context['page'] : []);
         });
 
         $api->filter('head.tags', function (mixed $value, array $context) use ($api): mixed {
@@ -214,6 +212,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             }
             $this->resetCaches();
             $this->markDynamicPage($api, $id);
+            $this->syncTerms($api, $id);
             $old = $context['old_slug'] ?? null;
             $slug = (string) ($context['slug'] ?? '');
             if (!is_string($old) || $old === '' || $old === $slug) {
@@ -251,6 +250,18 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      * Posts are cms.post pages: move old posts over once, name a post's file when it first goes
      * live, and give the canvas (Pro mode) a CMS tab and the dashboard a posts tile and panel.
      */
+    /** Offers the blog index under Settings > Navigation > "Add plugin link" . */
+    private function registerNavDestinations(PluginApi $api): void
+    {
+        foreach (CmsPublish::navDestinations() as $destination) {
+            try {
+                $api->navDestination($destination);
+            } catch (Throwable) {
+                // A host that rejects it still gets a working blog; only the menu entry is missing.
+            }
+        }
+    }
+
     private function registerPostKind(PluginApi $api): void
     {
         $store = new CmsStore($api);
@@ -404,9 +415,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $meta['file'] = substr($slug, strlen(CmsPublish::POSTS_PREFIX));
             $data = ['kind' => CmsPosts::KIND, 'slug' => $slug, 'slug_locked' => true];
         }
-        if ($post['redirect_id'] > 0) {
-            $this->clearRedirect($api, $post);
-        }
         if ($post['share_token'] !== '') {
             // The preview address goes away with the draft; the post is public now.
             $meta['share_token'] = null;
@@ -434,6 +442,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return [];
         }
         $this->syncing = true;
+        $warned = count($this->warnings);
         try {
             $store = new CmsStore($api);
             $this->resetCaches();
@@ -465,10 +474,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 if ($post['status'] === 'published' && $stamp !== null && ($post['page_publish_at'] === null || $onSite)) {
                     $api->updatePage($id, ['publish_at' => gmdate('Y-m-d H:i:s', $stamp)]);
                 }
-                $this->ensureRedirect($api, $post);
-            }
-            foreach ($store->trash() as $post) {
-                $this->ensureRedirect($api, $post);
             }
             if ($rebuild !== []) {
                 try {
@@ -486,32 +491,58 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return $this->publishedPosts($store->posts());
         } finally {
             $this->syncing = false;
+            foreach (array_slice($this->warnings, $warned) as $warning) {
+                $api->log('warning', $warning);
+            }
         }
     }
 
-    /** A post that was live and is not now: its old address sends visitors to posts.html. */
-    private function ensureRedirect(PluginApi $api, array $post): void
+    /**
+     * redirects.rules: a post that was live and is not now sends its old address to posts.html.
+     * Nothing is stored: when the post goes live again its page takes the address back.
+     *
+     * @param mixed $rules
+     * @return mixed
+     */
+    private function retiredPostRedirects(PluginApi $api, mixed $rules): mixed
     {
-        $file = trim((string) ($post['file'] ?? ''));
-        if ($file === '' || !$post['slug_locked'] || $post['redirect_id'] > 0) {
+        if (!is_array($rules)) {
+            return $rules;
+        }
+        $store = new CmsStore($api);
+        $gone = [...$store->trash()];
+        foreach ($store->posts() as $post) {
+            if ($post['status'] !== 'published' || CmsPublish::isScheduled($post)) {
+                $gone[] = $post;
+            }
+        }
+        foreach ($gone as $post) {
+            $file = trim((string) ($post['file'] ?? ''));
+            if ($file !== '' && !empty($post['slug_locked'])) {
+                $rules[] = ['from' => '/' . CmsPublish::POSTS_PREFIX . $file, 'to' => '/' . CmsPublish::INDEX_PATH, 'status' => 302];
+            }
+        }
+        return $rules;
+    }
+
+    /** Remove the redirect rows earlier versions stored for retired posts; redirects.rules does that now. */
+    private function dropStoredRedirects(PluginApi $api): void
+    {
+        if ($api->option('redirects_api7') === true) {
             return;
         }
-        try {
-            $row = $api->redirect('/' . CmsPublish::POSTS_PREFIX . $file, '/' . CmsPublish::INDEX_PATH, 302);
-            $api->setPageMeta((int) $post['id'], 'redirect_id', (int) $row['id']);
-        } catch (Throwable $e) {
-            $this->warnings[] = 'No redirect for ' . $file . ': ' . $e->getMessage();
+        $store = new CmsStore($api);
+        foreach ([...$store->posts(), ...$store->trash()] as $post) {
+            if ((int) $post['redirect_id'] > 0) {
+                try {
+                    $api->removeRedirect((int) $post['redirect_id']);
+                } catch (Throwable) {
+                    // Already gone.
+                }
+                $api->setPageMeta((int) $post['id'], 'redirect_id', null);
+            }
         }
-    }
-
-    private function clearRedirect(PluginApi $api, array $post): void
-    {
-        try {
-            $api->removeRedirect((int) $post['redirect_id']);
-        } catch (Throwable) {
-            // Already gone.
-        }
-        $api->setPageMeta((int) $post['id'], 'redirect_id', null);
+        $api->setOption('redirects_api7', true);
     }
 
     /**
@@ -611,6 +642,34 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     }
 
     /** Remember on the page whether it shows posts, so publishing posts can republish it. */
+    /**
+     * Tags and categories are the pages' "tags" and "category" fields. They are mirrored into
+     * Sneeze's taxonomies (API 7), so a template can print {{page.terms.tag}} or
+     * {{page.terms.category}} on any page that has them.
+     */
+    private function syncTerms(PluginApi $api, int $id, bool $clear = false): void
+    {
+        try {
+            $meta = $clear ? [] : $api->pageMeta($id);
+            $api->taxonomy('tag')->assign($id, CmsStore::stringList((string) ($meta['tags'] ?? '')));
+            $api->taxonomy('category')->assign($id, CmsStore::stringList((string) ($meta['category'] ?? '')));
+        } catch (Throwable $e) {
+            $api->log('warning', 'Tags of page ' . $id . ' were not saved as terms: ' . $e->getMessage());
+        }
+    }
+
+    /** Mirror the terms of pages saved before API 7, once. */
+    private function backfillTerms(PluginApi $api): void
+    {
+        if ($api->option('terms_api7') === true) {
+            return;
+        }
+        foreach (array_unique([...$this->postIds($api), ...$this->listedPageIds($api)]) as $id) {
+            $this->syncTerms($api, (int) $id);
+        }
+        $api->setOption('terms_api7', true);
+    }
+
     private function markDynamicPage(PluginApi $api, int $id): void
     {
         try {
@@ -645,7 +704,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      */
     private function rebuildDynamicPages(PluginApi $api, array $skip = []): int
     {
-        if (!self::extended($api) || $this->rebuilding) {
+        if ($this->rebuilding) {
             return 0;
         }
         $ids = [];
@@ -793,9 +852,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      */
     private function publishPaginated(PluginApi $api): int
     {
-        if (!self::extended($api) || !method_exists($api, 'renderBlocks')) {
-            return 0;
-        }
         $written = [];
         $this->resetCaches();
         try {
@@ -828,6 +884,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                         'page' => array_merge($page, ['title' => trim((string) ($page['title'] ?? '') . ' – page ' . $n, ' –')]),
                         'content' => $content,
                     ]));
+                    $api->declareOutput($path);
                     $written[] = $path;
                 }
             } catch (Throwable $e) {
@@ -849,29 +906,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
 
     /** @var list<array<string, mixed>>|null listed posts as block rows, this request */
     private ?array $blockItems = null;
-
-    /**
-     * Fill the dynamic blocks in a block tree (compile.blocks), for hosts without block.data.
-     *
-     * @param list<mixed> $blocks
-     * @return list<mixed>
-     */
-    private function fillDynamicBlocks(PluginApi $api, array $blocks): array
-    {
-        foreach ($blocks as $i => $block) {
-            if (!is_array($block)) {
-                continue;
-            }
-            $kind = CmsBlocks::kind((string) ($block['block_type']['slug'] ?? $block['slug'] ?? ''));
-            if ($kind !== null) {
-                $blocks[$i]['data'] = $this->dynamicBlockData($api, $kind, is_array($block['data'] ?? null) ? $block['data'] : []);
-            }
-            if (is_array($block['children'] ?? null)) {
-                $blocks[$i]['children'] = $this->fillDynamicBlocks($api, $block['children']);
-            }
-        }
-        return $blocks;
-    }
 
     /**
      * head.tags: a link to the posts feed on every page once there is one, and article tags
@@ -932,6 +966,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $this->scanned = null;
         $this->pagePosts = null;
         $this->blockItems = null;
+        $this->generatedDocs = null;
         $this->mediaIndex = null;
         CmsStore::forgetPages();
     }
@@ -950,9 +985,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             return $this->pagePosts;
         }
         $this->pagePosts = [];
-        if (!self::extended($api)) {
-            return [];
-        }
         foreach ($api->pagesWithMeta('list_as_post', true) as $page) {
             $slug = trim((string) ($page['slug'] ?? ''), '/');
             if (($page['status'] ?? '') !== 'published' || ($page['archived_at'] ?? null) !== null || $slug === '' || $slug === 'posts') {
@@ -1086,7 +1118,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     {
         (new CmsStore($api))->ensureBuiltin();
         $this->ensureTemplate($api);
-        $this->ensureBlockTypes($api);
+        $this->registerBlockTypes($api);
     }
 
     /**
@@ -1120,7 +1152,8 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
      */
     private function ownedPaths(PluginApi $api): array
     {
-        $paths = $this->writtenPaths($api);
+        // outputs() lists the files declared with declareOutput() and the generated pages Sneeze wrote.
+        $paths = [...$this->writtenPaths($api), ...$api->outputs()];
         foreach ($this->cmsFileNames($api) as $name) {
             $paths[] = 'posts/' . $name . '.html';
         }
@@ -1169,18 +1202,14 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     }
 
     /**
-     * Paths a deploy should send besides core's: every file the CMS wrote and every file in
-     * posts/, so hand-made posts and their images go out too.
+     * Paths a deploy should send besides core's: every file in posts/, so hand-made posts and
+     * their images go out too. The files the CMS writes are declared with declareOutput().
      *
      * @return list<string>
      */
     private function deployPaths(PluginApi $api): array
     {
-        $paths = $this->writtenPaths($api);
-        foreach ($this->cmsFileNames($api) as $name) {
-            $paths[] = 'posts/' . $name . '.html';
-        }
-        array_push($paths, CmsPublish::INDEX_PATH, CmsPublish::JSON_PATH, 'posts/index.html', 'feed.xml', 'podcast.xml');
+        $paths = [];
         foreach ($api->listSiteFiles('posts', true) as $item) {
             if (($item['type'] ?? '') === 'file') {
                 $paths[] = (string) $item['path'];
@@ -1213,7 +1242,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     }
 
     /**
-     * llms.txt links: posts.html and every listed post, under "Posts" (llms.entries).
+     * llms.txt links for hand-made files in posts/, under "Posts" (llms.entries). posts.html is generated.
      *
      * @return list<array<string, string>>
      */
@@ -1223,12 +1252,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         if ($listed === []) {
             return [];
         }
-        $out = [[
-            'title' => (string) $this->design($api)['list_heading'],
-            'url' => $api->publicPath(CmsPublish::INDEX_PATH),
-            'description' => 'Every post, newest first',
-            'section' => 'Posts',
-        ]];
+        $out = [];
         foreach ($listed as $post) {
             if (($post['source'] ?? 'cms') !== 'file') {
                 continue;
@@ -1251,6 +1275,9 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private function postsUseMedia(PluginApi $api, string $path): bool
     {
         $path = ltrim($path, '/');
+        if ($path === '') {
+            return false;
+        }
         foreach ($this->publishedPosts((new CmsStore($api))->posts()) as $post) {
             $haystack = (string) ($post['featured_image'] ?? '') . ' ' . (string) ($post['og_image'] ?? '') . ' ' . (string) ($post['body_html'] ?? '');
             if (str_contains($haystack, $path)) {
@@ -1442,7 +1469,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         });
 
         // Export every post as JSON, or as Markdown files with front matter in a zip.
-        $api->route('GET', 'posts/export', function (array $body, array $query) use ($api): array {
+        $api->route('GET', 'posts/export', function (array $body, array $query) use ($api): mixed {
             unset($body);
             $posts = (new CmsStore($api))->posts();
             usort($posts, static fn(array $a, array $b): int => strcmp((string) $a['published_at'], (string) $b['published_at']));
@@ -1453,7 +1480,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 foreach ($posts as $post) {
                     $rows[] = $this->exportRow($api, $post);
                 }
-                return ['filename' => 'posts-' . $stamp . '.json', 'mime' => 'application/json', 'text' => json_encode(['posts' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)];
+                return $api->download((string) json_encode(['posts' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'posts-' . $stamp . '.json', 'application/json');
             }
             $files = [];
             foreach ($posts as $post) {
@@ -1477,18 +1504,17 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             if (!class_exists(ZipArchive::class)) {
                 return $this->fail('The zip extension is not available; export as JSON instead');
             }
-            $tmp = tempnam(sys_get_temp_dir(), 'cmsx');
+            $tmp = $api->tempFile();
             $zip = new ZipArchive();
-            if ($tmp === false || $zip->open($tmp, ZipArchive::OVERWRITE) !== true) {
+            if ($zip->open($tmp, ZipArchive::OVERWRITE) !== true) {
+                @unlink($tmp);
                 return $this->fail('Could not build the export');
             }
             foreach ($files as $name => $text) {
                 $zip->addFromString($name, $text);
             }
             $zip->close();
-            $data = (string) file_get_contents($tmp);
-            @unlink($tmp);
-            return ['filename' => 'posts-' . $stamp . '.zip', 'mime' => 'application/zip', 'base64' => base64_encode($data)];
+            return $api->downloadFile($tmp, 'posts-' . $stamp . '.zip', 'application/zip');
         });
 
         // Import from WordPress (WXR), Markdown files or this plugin's JSON. Posts keep their
@@ -1714,7 +1740,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'role' => (string) $user['role'],
                 'build' => $this->build(),
                 'posts_url' => $api->publicPath(CmsPublish::INDEX_PATH),
-                'extended' => self::extended($api),
+                'extended' => true,
                 'languages' => (array) ($api->languages()['items'] ?? []),
                 'podcast' => !empty($this->design($api)['podcast_enabled']),
             ];
@@ -2142,8 +2168,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         }
 
         $status = ($body['status'] ?? 'draft') === 'published' ? 'published' : 'draft';
-        $excerpt = trim((string) ($body['excerpt'] ?? ''));
-        $featured = trim((string) ($body['featured_image'] ?? ''));
+        // Left empty, the excerpt, the featured image and the author fill themselves in; anything typed wins.
+        // A password post never copies its text into lists, feeds or meta tags, so nothing is filled in for it.
+        $locked = trim((string) ($body['password'] ?? '')) !== '';
+        $excerpt = trim((string) ($body['excerpt'] ?? '')) ?: ($locked ? '' : CmsPublish::autoExcerpt($bodyHtml));
+        $featured = trim((string) ($body['featured_image'] ?? '')) ?: ($locked ? '' : CmsPublish::firstImage($bodyHtml));
         $publishedAt = trim((string) ($body['published_at'] ?? ''));
         if ($publishedAt !== '') {
             // The form sends 2026-11-30T14:05 from a date picker; store 2026-11-30 14:05:00.
@@ -2180,7 +2209,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'body_html' => $bodyHtml,
             'excerpt' => $excerpt,
             'featured_image' => $featured,
-            'author_name' => trim((string) ($body['author_name'] ?? '')),
+            'author_name' => trim((string) ($body['author_name'] ?? '')) ?: trim((string) ($previous['author_name'] ?? '')) ?: trim((string) ($api->user()['display_name'] ?? $api->user()['username'] ?? '')),
             'author_url' => trim((string) ($body['author_url'] ?? '')),
             'categories' => CmsStore::stringList($body['categories'] ?? []),
             'tags' => CmsStore::stringList($body['tags'] ?? []),
@@ -2251,8 +2280,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $builtin = $store->ensureBuiltin();
         foreach ($moved as $post) {
             $store->removeEntry((int) $builtin['id'], self::externalId($post));
-            // Sneeze removed the page's file; old links land on posts.html.
-            $this->ensureRedirect($api, $post);
         }
         $this->applyBindings($api, $store, (int) $builtin['id']);
         if (array_filter($moved, fn (array $p): bool => $p['page_status'] === 'published') !== []) {
@@ -2773,6 +2800,139 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
     private ?array $previewPost = null;
 
     /**
+     * Sneeze's page-ready and privacy hooks: the CMS's own findings and disclosures. A failure
+     * here never blocks a publish.
+     */
+    private function registerPreflight(PluginApi $api): void
+    {
+        // The blog index and term pages come from generatedPages(), so core checks them itself.
+        // Post pages are real Sneeze pages, so core already checks them too.
+        $this->guardedFilter($api, 'preflight.findings', function (mixed $value) use ($api): mixed {
+            $posts = $this->publishedPosts((new CmsStore($api))->posts());
+            return CmsPreflight::appendFindings($value, CmsPreflight::findings($posts, in_array('feed.xml', $this->writtenPaths($api), true)));
+        });
+        $this->guardedFilter($api, 'privacy.disclosures', function (mixed $value, array $context) use ($api): mixed {
+            $page = is_array($context['page'] ?? null) ? $context['page'] : [];
+            $post = null;
+            if ((int) ($page['id'] ?? 0) > 0) {
+                $found = (new CmsStore($api))->pages()->find((int) $page['id']);
+                $post = is_array($found) ? $found : null;
+            }
+            return CmsPreflight::appendDisclosures($value, CmsPreflight::disclosures($this->design($api), $post, $this->hostSetting($api, 'plausible_host') ?: 'plausible.io'));
+        });
+    }
+
+    /** API 7: generated pages, health check, and the scheduler hooks. */
+    private function registerGenerated(PluginApi $api): void
+    {
+        $api->generatedPages(function () use ($api): array {
+            try {
+                // Fresh on every publish and scheduler run, so a changed post shows.
+                $this->generatedDocs = null;
+                return $this->generatedDocuments($api);
+            } catch (Throwable $e) {
+                $api->log('error', 'Blog index and term pages were not generated: ' . $e->getMessage());
+                return [];
+            }
+        });
+        $api->healthCheck(function () use ($api): mixed {
+            $template = $this->templateBySlug($api, 'posts');
+            if (!is_array($template)) {
+                return ['status' => 'warn', 'message' => 'The Posts template is missing, so the blog index is not generated. Disable and enable the plugin to recreate it.'];
+            }
+            if ($this->hostPageOwns($api, 'posts')) {
+                return ['status' => 'warn', 'message' => 'A page with slug "posts" publishes posts.html, so the CMS leaves the blog index to it.'];
+            }
+            return true;
+        });
+    }
+
+    private function guardedFilter(PluginApi $api, string $hook, callable $listener): void
+    {
+        try {
+            $api->filter($hook, function (mixed $value, array $context = []) use ($listener): mixed {
+                try {
+                    return $listener($value, $context);
+                } catch (\Throwable) {
+                    return $value;
+                }
+            });
+        } catch (\Throwable) {
+            // This Sneeze does not know the hook.
+        }
+    }
+
+    /**
+     * The pages that have no page row: the blog index and one page per tag, category and
+     * author. generatedPages() hands them to Sneeze, which writes them, lists them in the
+     * sitemap, search and llms.txt, checks them in Publish all and deploys them.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function generatedDocuments(PluginApi $api): array
+    {
+        if ($this->generatedDocs !== null) {
+            return $this->generatedDocs;
+        }
+        $template = $this->templateBySlug($api, 'posts');
+        $markup = is_array($template) ? (string) ($template['html'] ?? '') : '';
+        $templateId = is_array($template) ? (int) ($template['id'] ?? 0) : 0;
+        if ($templateId <= 0) {
+            return $this->generatedDocs = [];
+        }
+        $listed = $this->listedPosts($api);
+        $withSection = fn (array $items): string => CmsPublish::usesContentSlot($markup) ? CmsPublish::indexSection($this->withHrefs($api, $items)) : '';
+        $docs = [];
+        if (!$this->hostPageOwns($api, 'posts')) {
+            $page = $this->indexPage($api);
+            $docs[] = [
+                'slug' => CmsPreflight::slugOfPath(CmsPublish::INDEX_PATH),
+                'title' => (string) $page['title'],
+                'description' => (string) $page['seo_description'],
+                'priority' => 0.7,
+                'changefreq' => 'daily',
+                'lastmod' => $this->lastmod($listed[0]['updated_at'] ?? $listed[0]['published_at'] ?? ''),
+                'html' => $api->compileDocument([
+                    'template_id' => $templateId,
+                    'page' => $page,
+                    'content' => $withSection(CmsPublish::pinnedFirst($listed)),
+                ]),
+            ];
+        }
+        if ($this->design($api)['taxonomy_pages']) {
+            foreach (CmsPublish::termKinds($this->design($api)) as $kind) {
+                foreach (CmsPublish::terms($listed, $kind) as $name) {
+                    $page = $this->termPage($api, $kind, $name);
+                    $matching = CmsPublish::withTerm($listed, $kind, $name);
+                    $docs[] = [
+                        'slug' => CmsPreflight::slugOfPath(CmsPublish::termPath($kind, $name)),
+                        'title' => (string) $page['title'],
+                        'description' => (string) $page['seo_description'],
+                        'priority' => 0.4,
+                        'changefreq' => 'weekly',
+                        'lastmod' => $this->lastmod($matching[0]['updated_at'] ?? $matching[0]['published_at'] ?? ''),
+                        'html' => $api->compileDocument([
+                            'template_id' => $templateId,
+                            'page' => $page,
+                            'content' => $withSection(CmsPublish::pinnedFirst($matching)),
+                        ]),
+                    ];
+                }
+            }
+        }
+        return $this->generatedDocs = $docs;
+    }
+
+    /** @var list<array<string, mixed>>|null Generated documents, this request. */
+    private ?array $generatedDocs = null;
+
+    /** Site paths of the generated pages, for the cleanup that retires older files. @return list<string> */
+    private function generatedPaths(PluginApi $api): array
+    {
+        return array_map(static fn (array $doc): string => $doc['slug'] . '.html', $this->generatedDocuments($api));
+    }
+
+    /**
      * Write every published post to posts/{file}.html, then posts/index.json, posts.html,
      * a redirect at the old posts/index.html, feed.xml, and a page and feed for each tag and
      * category. Files of posts that are no longer published become redirects to posts.html.
@@ -2788,27 +2948,19 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         $written = [];
         $write = static function (string $path, string $content) use ($api, &$written): void {
             $api->writeSiteFile($path, $content);
+            $api->declareOutput($path);
             $written[] = $path;
         };
         // Post pages are Sneeze pages now; Sneeze writes them. The CMS writes the lists around them.
-        $indexTemplate = $this->templateBySlug($api, 'posts');
-        $indexMarkup = is_array($indexTemplate) ? (string) ($indexTemplate['html'] ?? '') : '';
-        $indexTemplateId = is_array($indexTemplate) ? (int) ($indexTemplate['id'] ?? 0) : 0;
 
-        // posts.html, the json, and the feed also list hand-made files found in posts/.
+        // posts.html and the tag, category and author pages come from generatedPages().
+        // The json, and the feed also list hand-made files found in posts/.
         $listed = $this->listedPosts($api);
         // Pinned posts lead every list; feeds, older and newer, and related posts stay by date.
-        $ordered = CmsPublish::pinnedFirst($listed);
-        $write(CmsPublish::JSON_PATH, CmsPublish::postsJson($this->jsonItems($api, $ordered), date('c')));
+        $write(CmsPublish::JSON_PATH, CmsPublish::postsJson($this->jsonItems($api, CmsPublish::pinnedFirst($listed)), date('c')));
 
         if ($this->hostPageOwns($api, 'posts')) {
             $this->warnings[] = 'A page with slug "posts" already publishes posts.html, so the CMS left it alone.';
-        } else {
-            $write(CmsPublish::INDEX_PATH, $api->compileDocument([
-                'template_id' => $indexTemplateId,
-                'page' => $this->indexPage($api),
-                'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($this->withHrefs($api, $ordered)) : '',
-            ]));
         }
         if (!$this->hostPageOwns($api, 'posts/index')) {
             $write('posts/index.html', CmsPublish::redirectHtml($api->publicPath(CmsPublish::INDEX_PATH)));
@@ -2819,17 +2971,11 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $write('podcast.xml', $podcast);
         }
 
-        // A page and a feed for each tag and category.
+        // A feed for each tag and category (their pages come from generatedPages()).
         if ($this->design($api)['taxonomy_pages']) {
             foreach (CmsPublish::termKinds($this->design($api)) as $kind) {
                 foreach (CmsPublish::terms($listed, $kind) as $name) {
-                    $matching = CmsPublish::withTerm($listed, $kind, $name);
-                    $write(CmsPublish::termPath($kind, $name), $api->compileDocument([
-                        'template_id' => $indexTemplateId,
-                        'page' => $this->termPage($api, $kind, $name),
-                        'content' => CmsPublish::usesContentSlot($indexMarkup) ? CmsPublish::indexSection($this->withHrefs($api, CmsPublish::pinnedFirst($matching))) : '',
-                    ]));
-                    $write(CmsPublish::termFeedPath($kind, $name), $this->feed($api, $matching, $this->termHeading($api, $kind, $name), CmsPublish::termFeedPath($kind, $name)));
+                    $write(CmsPublish::termFeedPath($kind, $name), $this->feed($api, CmsPublish::withTerm($listed, $kind, $name), $this->termHeading($api, $kind, $name), CmsPublish::termFeedPath($kind, $name)));
                 }
             }
         }
@@ -2856,6 +3002,10 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             $known[] = 'posts/' . (string) $name . '.html';
         }
         $current = array_flip($written);
+        // The index and term pages are Sneeze's now (generatedPages()); never turn them into redirects.
+        foreach ($this->generatedPaths($api) as $path) {
+            $current[$path] = true;
+        }
         // Post pages and their old addresses belong to Sneeze now (its publisher and redirects).
         $store = new CmsStore($api);
         foreach ([...$store->posts(), ...$store->trash()] as $post) {
@@ -3297,7 +3447,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'robots' => 'index,follow',
             'canonical' => $url,
             'og_image' => '',
-            'json_ld' => CmsPublish::collectionJsonLd($heading, $url),
+            'json_ld' => CmsPublish::jsonLdText($api->jsonLd('CollectionPage', ['name' => $heading, 'url' => $url])),
         ];
     }
 
@@ -3322,52 +3472,43 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         }
         $siteTitle = (string) ($site['title'] ?? '');
         $feedTitle = $title === '' ? $siteTitle : ($siteTitle === '' ? $title : $siteTitle . ' · ' . $title);
-        if (method_exists($api, 'renderFeed')) {
-            // Sneeze renders the XML and runs feed.entries, so other plugins can add to it.
-            $entries = [];
-            foreach (array_values($posts) as $i => $post) {
-                $entry = [
-                    'title' => $items[$i]['title'],
-                    'url' => $items[$i]['link'],
-                    'date' => $items[$i]['published_at'],
-                    'summary' => $items[$i]['description'],
-                    'author' => trim((string) ($post['author_name'] ?? '')),
-                ];
-                if (($post['source'] ?? '') === 'page') {
-                    // A page keeps its feed id when it is renamed.
-                    $entry['id'] = $api->publicPath(CmsPublish::INDEX_PATH) . '#page-' . (int) $post['page_id'];
-                }
-                $entries[] = $entry;
+        // Sneeze renders the XML and runs feed.entries, so other plugins can add to it.
+        $entries = [];
+        foreach (array_values($posts) as $i => $post) {
+            $entry = [
+                'title' => $items[$i]['title'],
+                'url' => $items[$i]['link'],
+                'date' => $items[$i]['published_at'],
+                'summary' => $items[$i]['description'],
+                'author' => trim((string) ($post['author_name'] ?? '')),
+            ];
+            if (($post['source'] ?? '') === 'page') {
+                // A page keeps its feed id when it is renamed.
+                $entry['id'] = $api->publicPath(CmsPublish::INDEX_PATH) . '#page-' . (int) $post['page_id'];
             }
-            return $api->renderFeed([
-                'title' => $feedTitle,
-                'link' => $api->publicPath($title === '' ? CmsPublish::INDEX_PATH : (string) preg_replace('/\.xml$/', '.html', $self)),
-                'url' => $api->publicPath($self),
-                'description' => 'Posts from ' . ($feedTitle !== '' ? $feedTitle : 'this site'),
-                'format' => 'rss',
-                'id' => $self === 'feed.xml' ? 'cms' : 'cms:' . $self,
-                'entries' => $entries,
-            ]);
+            $entries[] = $entry;
         }
-        return CmsPublish::feedXml([
+        return $api->renderFeed([
             'title' => $feedTitle,
-            'link' => $api->publicPath((string) ($site['home_url'] ?? 'index.html')),
-            'self' => $api->publicPath($self),
-        ], $items);
+            'link' => $api->publicPath($title === '' ? CmsPublish::INDEX_PATH : (string) preg_replace('/\.xml$/', '.html', $self)),
+            'url' => $api->publicPath($self),
+            'description' => 'Posts from ' . ($feedTitle !== '' ? $feedTitle : 'this site'),
+            'format' => 'rss',
+            'id' => $self === 'feed.xml' ? 'cms' : 'cms:' . $self,
+            'entries' => $entries,
+        ]);
     }
 
     /**
-     * Sitemap entries for posts.html, every published post, and the tag and category pages.
+     * Sitemap entries for hand-made files in posts/ (everything else has a page row or is generated).
      *
      * @return list<array{loc: string, lastmod: string}>
      */
     private function postSitemapUrls(PluginApi $api): array
     {
         $listed = $this->listedPosts($api);
-        $urls = [[
-            'loc' => $api->publicPath(CmsPublish::INDEX_PATH),
-            'lastmod' => date('Y-m-d'),
-        ]];
+        // posts.html and the term pages are generatedPages(); CMS posts are pages. Only hand-made files are left.
+        $urls = [];
         foreach ($listed as $post) {
             // CMS posts are pages, so core's sitemap has them already.
             if (($post['source'] ?? 'cms') !== 'file') {
@@ -3377,17 +3518,6 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
                 'loc' => $api->publicPath(CmsPublish::postPath($post)),
                 'lastmod' => $this->lastmod($post['updated_at'] ?? $post['published_at'] ?? ''),
             ];
-        }
-        if ($this->design($api)['taxonomy_pages']) {
-            foreach (CmsPublish::termKinds($this->design($api)) as $kind) {
-                foreach (CmsPublish::terms($listed, $kind) as $name) {
-                    $newest = CmsPublish::withTerm($listed, $kind, $name)[0] ?? [];
-                    $urls[] = [
-                        'loc' => $api->publicPath(CmsPublish::termPath($kind, $name)),
-                        'lastmod' => $this->lastmod($newest['updated_at'] ?? $newest['published_at'] ?? ''),
-                    ];
-                }
-            }
         }
         return $urls;
     }
@@ -3415,7 +3545,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'robots' => $shared || !empty($post['private']) ? 'noindex,nofollow' : (trim((string) ($post['robots'] ?? '')) ?: 'index,follow'),
             'canonical' => $canonical,
             'og_image' => $ogAbs,
-            'json_ld' => CmsPublish::postJsonLd($post, $canonical, $ogAbs, (string) $api->site()['title']),
+            'json_ld' => CmsPublish::jsonLdText($api->jsonLd('BlogPosting', CmsPublish::postJsonLdData($post, $canonical, $ogAbs, (string) $api->site()['title'])), $post),
         ];
     }
 
@@ -3432,7 +3562,7 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
             'robots' => 'index,follow',
             'canonical' => $url,
             'og_image' => '',
-            'json_ld' => CmsPublish::collectionJsonLd('Posts', $url),
+            'json_ld' => CmsPublish::jsonLdText($api->jsonLd('CollectionPage', ['name' => 'Posts', 'url' => $url])),
         ];
     }
 
@@ -3625,21 +3755,27 @@ class CmsPlugin implements SneezePlugin, SneezePluginLifecycle
         return null;
     }
 
-    private function ensureBlockTypes(PluginApi $api): void
+    /**
+     * Ship the CMS block types in code (API 7). Types saved by earlier versions are adopted in
+     * place first, so pages that use them keep their blocks. Sneeze fills each one from the render
+     * callback at publish time; the dynamic ones get their post data there.
+     */
+    private function registerBlockTypes(PluginApi $api): void
     {
-        $existing = [];
-        foreach ($api->blockTypes() as $type) {
-            if (is_array($type) && ($type['slug'] ?? '') !== '') {
-                $existing[] = (string) $type['slug'];
+        $defs = $this->blockTypeDefs();
+        if ($api->option('block_types_api7') !== true) {
+            try {
+                CmsBlockTypes::adopt($defs);
+                $api->setOption('block_types_api7', true);
+            } catch (Throwable $e) {
+                $api->log('error', 'Block types from an earlier version were not adopted: ' . $e->getMessage());
             }
         }
-        foreach ($this->blockTypeDefs() as $def) {
-            $slug = (string) $def['slug'];
-            if (CmsStore::blockTypePresent($existing, $slug)) {
-                continue;
-            }
-            $api->saveBlockType($def);
-            $existing[] = $slug;
+        foreach ($defs as $def) {
+            $kind = CmsBlocks::kind((string) $def['slug']);
+            $api->registerBlockType(CmsBlockTypes::spec($def, $kind === null ? null : function (array $data, array $context) use ($api, $kind): array {
+                return $this->dynamicBlockData($api, $kind, $data, is_array($context['page'] ?? null) ? $context['page'] : []);
+            }));
         }
     }
 
@@ -3745,6 +3881,7 @@ HTML;
     {
         return <<<'HTML'
 <div id="cms-workspace">
+  <div class="cms-brand" role="img" aria-label="Tissue"></div>
   <div class="cms-tabs" id="cms-tabs" role="tablist" aria-label="Studio sections">
     <button type="button" class="is-active" data-cms-tab="posts">Posts</button>
     <button type="button" data-cms-tab="design" data-cms-admin hidden>Post design</button>
@@ -3848,11 +3985,12 @@ HTML;
         <button type="button" class="cms-pill cms-pill--check" id="cms-check-badge" title="Open the writing checks" hidden></button>
         <span class="muted cms-editor__saved" id="cms-editor-saved" aria-live="polite"></span>
         <span class="cms-editor__spacer"></span>
+        <button type="button" class="btn btn--ghost btn--sm" id="cms-toggle-side" aria-pressed="false" aria-controls="cms-editor-side" title="Show or hide the post settings: date, categories, image, SEO">Settings</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-focus-post" title="Hide the studio around the editor (Esc leaves)">Focus</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-split-post" aria-pressed="false" title="Show the post as it will look beside the text">Live preview</button>
         <button type="button" class="btn btn--ghost btn--sm" id="cms-preview-post">Preview</button>
         <button type="submit" class="btn btn--ghost btn--sm" id="cms-save-post" title="Save (Ctrl or Cmd + S)">Save</button>
-        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Save and publish (Ctrl or Cmd + Enter)">Save and publish</button>
+        <button type="button" class="btn btn--primary btn--sm" id="cms-save-publish" title="Publish (Ctrl or Cmd + Enter)">Publish</button>
       </header>
       <div class="cms-editor__banner" id="cms-draft-banner" hidden>
         <span id="cms-draft-text"></span>
@@ -3886,13 +4024,14 @@ HTML;
           <small class="muted" id="cms-post-body-note" hidden>The text editor is off in Settings, so the body is edited as HTML.</small>
           <p class="muted cms-editor__count" id="cms-word-count"></p>
         </div>
-        <aside class="cms-editor__side" aria-label="Post settings">
+        <aside class="cms-editor__side" id="cms-editor-side" aria-label="Post settings">
           <details class="cms-side" open>
             <summary>Publishing</summary>
             <div class="contact-form__field"><label for="cms-post-status">Status</label>
               <select id="cms-post-status"><option value="draft">Draft</option><option value="published">Published</option></select>
             </div>
             <div class="contact-form__field"><label for="cms-post-published-at">Publish date</label><input type="datetime-local" id="cms-post-published-at">
+              <span class="cms-presets" role="group" aria-label="Date shortcuts"><button type="button" class="btn btn--ghost btn--sm" data-preset="now">Now</button><button type="button" class="btn btn--ghost btn--sm" data-preset="tomorrow">Tomorrow 08:00</button><button type="button" class="btn btn--ghost btn--sm" data-preset="monday">Next Monday 08:00</button><button type="button" class="btn btn--ghost btn--sm" data-preset="clear">Clear</button></span>
               <small class="muted" id="cms-post-schedule-note">Leave empty to use the time you publish. Pick a future time to schedule the post.</small>
             </div>
             <label class="cms-check"><input type="checkbox" id="cms-post-pinned"> <span>Pin to the top<small class="muted">First on posts.html and in Latest posts blocks.</small></span></label>
@@ -3908,7 +4047,7 @@ HTML;
           <details class="cms-side" open>
             <summary>Categories, tags and series</summary>
             <div class="contact-form__field"><label for="cms-post-categories">Categories</label><input type="text" id="cms-post-categories" placeholder="news, product" list="cms-term-list"><small class="muted">Separate with commas.</small></div>
-            <div class="contact-form__field"><label for="cms-post-tags">Tags</label><input type="text" id="cms-post-tags" placeholder="launch, seo"></div>
+            <div class="contact-form__field"><label for="cms-post-tags">Tags</label><input type="text" id="cms-post-tags" placeholder="launch, seo"><small class="muted cms-suggest" id="cms-tag-suggest" hidden></small></div>
             <div class="contact-form__field"><label for="cms-post-series">Series</label><input type="text" id="cms-post-series" list="cms-series-list" placeholder="None">
               <small class="muted" id="cms-series-note">Posts with the same series name get “Part 1 of 3” and links between the parts, oldest first.</small>
             </div>
@@ -3921,11 +4060,11 @@ HTML;
           </details>
           <details class="cms-side">
             <summary>Excerpt</summary>
-            <div class="contact-form__field"><label for="cms-post-excerpt" class="sr-only">Excerpt</label><textarea id="cms-post-excerpt" rows="4"></textarea><small class="muted">Shown in post lists, and as the meta description when that is empty.</small></div>
+            <div class="contact-form__field"><label for="cms-post-excerpt" class="sr-only">Excerpt</label><textarea id="cms-post-excerpt" rows="4"></textarea><small class="muted">Filled in from the text when empty. Type to override. Used in post lists and as the meta description.</small></div>
           </details>
           <details class="cms-side">
             <summary>Author</summary>
-            <div class="contact-form__field"><label for="cms-post-author-name">Name</label><input type="text" id="cms-post-author-name"></div>
+            <div class="contact-form__field"><label for="cms-post-author-name">Name</label><input type="text" id="cms-post-author-name" placeholder="Your name when left empty"></div>
             <div class="contact-form__field"><label for="cms-post-author-url">Link</label><input type="url" id="cms-post-author-url" placeholder="https://"></div>
           </details>
           <details class="cms-side">
@@ -3937,6 +4076,7 @@ HTML;
             </div>
             <div class="contact-form__field"><label for="cms-post-seo-title">SEO title <span class="muted" data-cms-count="cms-post-seo-title" data-max="60"></span></label><input type="text" id="cms-post-seo-title" placeholder="Defaults to the title"></div>
             <div class="contact-form__field"><label for="cms-post-seo-description">Meta description <span class="muted" data-cms-count="cms-post-seo-description" data-max="160"></span></label><textarea id="cms-post-seo-description" rows="3" placeholder="Defaults to the excerpt"></textarea></div>
+            <details class="cms-subside"><summary>More search and social options</summary>
             <div class="contact-form__field"><label for="cms-post-og-image">Social image</label>
               <div class="cms-image-field"><input type="text" id="cms-post-og-image" placeholder="Defaults to the featured image"><button type="button" class="btn btn--ghost btn--sm" id="cms-pick-og">Library</button></div>
             </div>
@@ -3948,6 +4088,7 @@ HTML;
                 <option value="noindex,nofollow">Hide, don’t follow links (noindex, nofollow)</option>
               </select>
             </div>
+            </details>
           </details>
           <details class="cms-side">
             <summary>Authors, language and visibility</summary>
