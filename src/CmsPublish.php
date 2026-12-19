@@ -505,6 +505,32 @@ HTML;
         return trim((string) preg_replace('/\s+/u', ' ', $text));
     }
 
+    /** Excerpt made from a body when none is written: plain text cut at a word within 160 characters. Mirrored by autoExcerpt() in cms-app.js. */
+    public static function autoExcerpt(string $html): string
+    {
+        $text = self::plainText(['body_html' => $html]);
+        if (mb_strlen($text) <= 160) {
+            return $text;
+        }
+        $cut = mb_substr($text, 0, 160);
+        $space = mb_strrpos($cut, ' ');
+        return rtrim($space !== false && $space > 80 ? mb_substr($cut, 0, $space) : $cut, " ,.;:!?-") . '…';
+    }
+
+    /** Source of the first image in a body, or '' (data: URLs are skipped). */
+    public static function firstImage(string $html): string
+    {
+        if (preg_match_all('/<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/i', $html, $m, PREG_SET_ORDER)) {
+            foreach ($m as $hit) {
+                $src = html_entity_decode(trim((string) ($hit[1] !== '' ? $hit[1] : ($hit[2] ?? ''))), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                if ($src !== '' && !str_starts_with(strtolower($src), 'data:')) {
+                    return $src;
+                }
+            }
+        }
+        return '';
+    }
+
     /** A stored date as ISO 8601 for <time datetime>, or '' when it cannot be read. */
     public static function isoDate(string $value): string
     {
